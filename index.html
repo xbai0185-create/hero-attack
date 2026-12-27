@@ -2,12 +2,30 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#0e141e" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="format-detection" content="telephone=no" />
   <title>英雄攻击吧！</title>
   <link rel="stylesheet" href="/src/styles/main.css" />
 </head>
 <body>
   <div id="game-container"></div>
+  <div id="rotate-overlay" role="dialog" aria-label="横屏体验更佳">
+    <div class="rotate-card">
+      <svg class="rotate-icon" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="20" y="10" width="24" height="44" rx="4" />
+        <circle cx="32" cy="48" r="1.5" fill="currentColor" stroke="none" />
+        <path d="M10 34a22 22 0 0 1 6-16" />
+        <path d="M12 18h4v4" />
+      </svg>
+      <div class="rotate-title">建议横屏游玩</div>
+      <div class="rotate-desc">旋转设备获得完整 16:9 视野与更顺手的摇杆操作</div>
+      <button id="rotate-dismiss" type="button">继续竖屏游玩</button>
+    </div>
+  </div>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

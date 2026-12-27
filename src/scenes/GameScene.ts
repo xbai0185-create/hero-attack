@@ -21,6 +21,7 @@ import type {
   WeaponId
 } from '../types/game';
 import { sound } from '../utils/audio';
+import { isGamepadPausePressed, isTouchDevice, readGamepadMove } from '../utils/device';
 import {
   clamp,
   DEFAULT_SETTINGS,
@@ -153,7 +154,15 @@ export class GameScene extends Phaser.Scene {
     D: Phaser.Input.Keyboard.Key;
   };
 
-  private drag = { active: false, startX: 0, startY: 0, dx: 0, dy: 0 };
+  private drag: { active: boolean; pointerId: number | null; startX: number; startY: number; dx: number; dy: number } = {
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    dx: 0,
+    dy: 0
+  };
+  private isTouch = isTouchDevice();
 
   private settings: GameSettings = { ...DEFAULT_SETTINGS };
   private shakeConfig = { ...SHAKE_DEFAULT };
@@ -665,20 +674,45 @@ export class GameScene extends Phaser.Scene {
       });
     }
 
+    const resetDrag = () => {
+      this.drag.active = false;
+      this.drag.pointerId = null;
+      this.drag.dx = 0;
+      this.drag.dy = 0;
+    };
+
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       if (this.mode !== 'playing' || pointer.y < 78) return;
+      if (!pointer.wasTouch && pointer.button !== 0) return;
+      if (this.drag.active) return;
       sound.unlock();
-      this.drag = { active: true, startX: pointer.x, startY: pointer.y, dx: 0, dy: 0 };
+      this.drag = {
+        active: true,
+        pointerId: pointer.id,
+        startX: pointer.x,
+        startY: pointer.y,
+        dx: 0,
+        dy: 0
+      };
     });
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
-      if (!this.drag.active) return;
+      if (!this.drag.active || pointer.id !== this.drag.pointerId) return;
       this.drag.dx = pointer.x - this.drag.startX;
       this.drag.dy = pointer.y - this.drag.startY;
     });
-    this.input.on('pointerup', () => {
-      this.drag.active = false;
-      this.drag.dx = 0;
-      this.drag.dy = 0;
+    const onPointerEnd = (pointer: Phaser.Input.Pointer) => {
+      if (this.drag.active && pointer.id === this.drag.pointerId) {
+        resetDrag();
+      }
+    };
+    this.input.on('pointerup', onPointerEnd);
+    this.input.on('pointerupoutside', onPointerEnd);
+    this.input.on('gameout', resetDrag);
+
+    const onWindowBlur = () => resetDrag();
+    window.addEventListener('blur', onWindowBlur);
+    this.events.once('shutdown', () => {
+      window.removeEventListener('blur', onWindowBlur);
     });
   }
 
@@ -1084,6 +1118,10 @@ export class GameScene extends Phaser.Scene {
     const dt = Math.min(MAX_DT, delta / 1000);
     this.animT += dt;
 
+    if (isGamepadPausePressed()) {
+      this.togglePause();
+    }
+
     if (this.shake > 0) {
       this.shake = Math.max(0, this.shake - dt * this.shakeConfig.decayPerSec);
     }
@@ -1133,6 +1171,10 @@ export class GameScene extends Phaser.Scene {
     if (this.drag.active && Math.hypot(this.drag.dx, this.drag.dy) > 8) {
       mx = this.drag.dx / 46;
       my = this.drag.dy / 46;
+    } else if (mx === 0 && my === 0) {
+      const gp = readGamepadMove();
+      mx = gp.mx;
+      my = gp.my;
     }
     this.netSyncTimer -= dt;
     if (this.netSyncTimer <= 0) {
@@ -1346,6 +1388,10 @@ export class GameScene extends Phaser.Scene {
     if (this.drag.active && Math.hypot(this.drag.dx, this.drag.dy) > 8) {
       mx = this.drag.dx / 46;
       my = this.drag.dy / 46;
+    } else if (mx === 0 && my === 0) {
+      const gp = readGamepadMove();
+      mx = gp.mx;
+      my = gp.my;
     }
 
     if (this.empSlowTimer > 0) this.empSlowTimer = Math.max(0, this.empSlowTimer - dt);
@@ -1643,6 +1689,7 @@ export class GameScene extends Phaser.Scene {
     // 战斗中升级：立即暂停 → 先连续选完所有强化 → 再进入 1 次商店买武器
     if (this.pendingLevelUps > 0 && this.mode === 'playing') {
       this.drag.active = false;
+      this.drag.pointerId = null;
       this.drag.dx = 0;
       this.drag.dy = 0;
       this.levelUpReturnTo = 'shop';
@@ -3383,20 +3430,29 @@ export class GameScene extends Phaser.Scene {
       f.obj.setPosition(f.wx - viewX, f.wy - viewY);
     }
 
-    // 虚拟摇杆
+    // 虚拟摇杆（触控设备空闲时显示左下角轻量提示环）
     const jg = this.joystickG;
     jg.clear();
     if (this.drag.active && this.mode === 'playing') {
       jg.fillStyle(UI_THEME.panel, 0.45);
-      jg.lineStyle(1.5, UI_THEME.accentCyan, 0.65);
-      jg.fillCircle(this.drag.startX, this.drag.startY, 44);
-      jg.strokeCircle(this.drag.startX, this.drag.startY, 44);
+      jg.lineStyle(1.5, UI_THEME.accentCyan, 0.72);
+      jg.fillCircle(this.drag.startX, this.drag.startY, 46);
+      jg.strokeCircle(this.drag.startX, this.drag.startY, 46);
       const len = Math.hypot(this.drag.dx, this.drag.dy);
-      const maxR = 36;
+      const maxR = 38;
       const dx = len > maxR ? (this.drag.dx / len) * maxR : this.drag.dx;
       const dy = len > maxR ? (this.drag.dy / len) * maxR : this.drag.dy;
-      jg.fillStyle(UI_THEME.accentOrange, 0.85);
-      jg.fillCircle(this.drag.startX + dx, this.drag.startY + dy, 14);
+      jg.fillStyle(UI_THEME.accentOrange, 0.9);
+      jg.fillCircle(this.drag.startX + dx, this.drag.startY + dy, 16);
+    } else if (this.isTouch && this.mode === 'playing') {
+      const hx = 104;
+      const hy = GAME_HEIGHT - 104;
+      jg.fillStyle(UI_THEME.panel, 0.22);
+      jg.lineStyle(1.5, UI_THEME.accentCyan, 0.28);
+      jg.fillCircle(hx, hy, 42);
+      jg.strokeCircle(hx, hy, 42);
+      jg.fillStyle(UI_THEME.accentCyan, 0.28);
+      jg.fillCircle(hx, hy, 12);
     }
 
     // Brotato 式左上浮层 HUD（无厚重顶栏）
