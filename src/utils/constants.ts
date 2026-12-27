@@ -1,0 +1,490 @@
+import type {
+  BossChapterDef,
+  DevConfig,
+  DifficultyDef,
+  FeelConfig,
+  GameSettings,
+  HeroDef,
+  ItemDef,
+  LevelUpOption,
+  PlayerStats,
+  ShakeConfig,
+  WeaponDef,
+  WeaponId,
+  WeaponTag
+} from '../types/game';
+
+/** 16:9 横屏逻辑分辨率 */
+export const GAME_WIDTH = 1280;
+export const GAME_HEIGHT = 720;
+
+/** 战斗场地参考尺寸（用于初始 HUD 与默认视口） */
+export const ARENA_RECT = {
+  x: 18,
+  y: 18,
+  w: 1244,
+  h: 684
+} as const;
+
+/** 无限地图推荐作战区（以 0,0 为中心）与软边界参数 */
+export const WORLD_SAFE_HALF_W = 1800;
+export const WORLD_SAFE_HALF_H = 1200;
+export const WORLD_WARN_BAND = 260;
+export const MAX_ENEMIES_HARD_CAP = 350;
+export const MAX_ENEMIES_ENDLESS_CAP = 850;
+
+export function getHardEnemyCap(wave: number): number {
+  if (wave <= 20) return MAX_ENEMIES_HARD_CAP;
+  return Math.min(MAX_ENEMIES_ENDLESS_CAP, MAX_ENEMIES_HARD_CAP + (wave - 20) * 50);
+}
+
+export const MAX_DT = 0.05;
+export const MAX_WAVE = 20;
+export const MAX_WEAPONS = 6;
+
+export const TIER_NAMES = ['', 'I', 'II', 'III', 'IV'] as const;
+export const TIER_MULT = [0, 1, 1.45, 2.05, 2.9] as const;
+export const TIER_COLORS = [0x52525b, 0x9ca3af, 0x38bdf8, 0xa855f7, 0xf59e0b] as const;
+export const TIER_HEX = ['#71717a', '#d4d4d8', '#38bdf8', '#c084fc', '#fbbf24'] as const;
+export const TIER_LABELS = ['', '普通', '精良', '史诗', '传说'] as const;
+
+/** 方案 A：Brotato 布局骨架 + DRG:S 锐利暗黑皮肤 */
+export const UI_THEME = {
+  font: '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif',
+  bgDeep: 0x111214,
+  bgArena: 0x18191c,
+  bgGrid: 0x24262b,
+  panel: 0x0d0e10,
+  panelInner: 0x060708,
+  panelElevated: 0x17191d,
+  border: 0x2d3038,
+  borderStrong: 0x4b505c,
+  borderDark: 0x000000,
+  accentOrange: 0xf59e0b,
+  accentOrangeHex: '#fbbf24',
+  accentYellow: 0xfbbf24,
+  accentYellowHex: '#fde047',
+  accentCyan: 0x38bdf8,
+  accentCyanHex: '#38bdf8',
+  accentPurple: 0xa855f7,
+  accentPurpleHex: '#c084fc',
+  accentRed: 0xef4444,
+  accentRedHex: '#f87171',
+  accentGreen: 0x22c55e,
+  accentGreenHex: '#4ade80',
+  textPrimary: '#f4f4f5',
+  textSecondary: '#a1a1aa',
+  textMuted: '#63666f',
+  textDark: '#09090b',
+  backdrop: 0x050607
+} as const;
+
+export const SETTINGS_KEY = 'hero_attack_v2_settings';
+export const BEST_WAVE_KEY = 'hero_attack_v2_best_wave';
+
+export const DEFAULT_SETTINGS: GameSettings = {
+  muted: false,
+  volume: 0.9,
+  shakeScale: 1.0
+};
+
+/** 角色池（当前仅科技天才可用，数值与原版完全一致；其余为未解锁预览） */
+export const HERO_POOL: HeroDef[] = [
+  {
+    id: 'tech_genius',
+    name: '科技天才',
+    subtitle: 'MK-IV 装甲单元',
+    unlocked: true,
+    tags: ['科技', '护盾'],
+    perks: ['+25% 攻击速度', '+20 可再生护盾', '初始生命值 65'],
+    desc: '高射速模块化装甲豆子，护盾脱战后自动充能，适合浮游武器与连锁雷电构筑。',
+    accentHex: '#f97316'
+  },
+  {
+    id: 'arc_guard',
+    name: '重盾工兵',
+    subtitle: '研发中 · 敬请期待',
+    unlocked: false,
+    tags: ['震荡', '重甲'],
+    perks: ['高额护甲与击退', '近战脉冲强化'],
+    desc: '计划中的重装近战角色，擅长用护盾冲击波清理围堵的机器人小队。',
+    accentHex: '#22d3ee'
+  },
+  {
+    id: 'storm_core',
+    name: '雷核学者',
+    subtitle: '研发中 · 敬请期待',
+    unlocked: false,
+    tags: ['雷电', '暴击'],
+    perks: ['连锁闪电增伤', '高幸运与收获'],
+    desc: '计划中的远程控场角色，擅长大范围电弧弹跳与资源成长。',
+    accentHex: '#facc15'
+  }
+];
+
+/** 5 档难度配置（当前游戏手感 = 宝宝难度 1.0x，其余难度向上递增） */
+export const DIFFICULTY_POOL: DifficultyDef[] = [
+  {
+    id: 'baby',
+    name: '宝宝难度',
+    desc: '当前版本的轻松数值，适合熟悉操作与武器搭配。',
+    colorHex: '#4ade80',
+    borderColor: 0x22c55e,
+    note: '当前数值 · 1.0×',
+    hpMult: 1.0,
+    dmgMult: 1.0,
+    speedMult: 1.0,
+    spawnMult: 1.0,
+    bossCdMult: 1.0
+  },
+  {
+    id: 'easy',
+    name: '简单',
+    desc: '略微提升怪物血量与压迫感（1.2× 血量）。',
+    colorHex: '#38bdf8',
+    borderColor: 0x38bdf8,
+    hpMult: 1.2,
+    dmgMult: 1.1,
+    speedMult: 1.04,
+    spawnMult: 1.08,
+    bossCdMult: 0.92
+  },
+  {
+    id: 'normal',
+    name: '普通',
+    desc: '标准 20 波闯关体验，需要合理搭配羁绊（1.45× 血量）。',
+    colorHex: '#fbbf24',
+    borderColor: 0xfbbf24,
+    hpMult: 1.45,
+    dmgMult: 1.25,
+    speedMult: 1.08,
+    spawnMult: 1.18,
+    bossCdMult: 0.85
+  },
+  {
+    id: 'hard',
+    name: '困难',
+    desc: '高频弹幕与强力 Boss，考验走位与合成节奏（1.8× 血量）。',
+    colorHex: '#fb923c',
+    borderColor: 0xf97316,
+    hpMult: 1.8,
+    dmgMult: 1.45,
+    speedMult: 1.12,
+    spawnMult: 1.3,
+    bossCdMult: 0.78
+  },
+  {
+    id: 'hell',
+    name: '地狱',
+    desc: '极限高压试炼，仅推荐高阶玩家挑战（2.3× 血量）。',
+    colorHex: '#f87171',
+    borderColor: 0xef4444,
+    hpMult: 2.3,
+    dmgMult: 1.75,
+    speedMult: 1.16,
+    spawnMult: 1.42,
+    bossCdMult: 0.7
+  }
+];
+
+export function getDifficultyDef(id?: string): DifficultyDef {
+  return DIFFICULTY_POOL.find(d => d.id === id) ?? DIFFICULTY_POOL[0];
+}
+
+/** Boss 章节卡片（每张卡片对应 20 个关卡：第 10 关为继承型小 Boss，第 20 关为最终 Boss） */
+export const BOSS_CHAPTERS: BossChapterDef[] = [
+  {
+    id: 'ultron',
+    name: '超级奥创丸',
+    subtitle: '第 1 章 · 机械防线',
+    midBossName: '奥创雏形',
+    finalBossName: '超级奥创丸',
+    color: 0xf59e0b,
+    hexColor: '#fbbf24',
+    tags: ['机械', '弹幕'],
+    desc: '第 10 关迎战继承部分能力的奥创雏形，第 20 关决战完全体超级奥创丸。',
+    unlocked: true
+  },
+  {
+    id: 'tesla',
+    name: '雷霆泰坦',
+    subtitle: '第 2 章 · 高压核心',
+    midBossName: '脉冲哨兵',
+    finalBossName: '雷霆泰坦',
+    color: 0x38bdf8,
+    hexColor: '#38bdf8',
+    tags: ['雷电', '连锁'],
+    desc: '第 10 关遭遇脉冲哨兵，第 20 关挑战掌控雷暴矩阵的雷霆泰坦。',
+    unlocked: false
+  },
+  {
+    id: 'prism',
+    name: '棱镜裁决者',
+    subtitle: '第 3 章 · 折射矩阵',
+    midBossName: '折射核心',
+    finalBossName: '棱镜裁决者',
+    color: 0xa855f7,
+    hexColor: '#c084fc',
+    tags: ['激光', '分裂'],
+    desc: '第 10 关击破折射核心，第 20 关面对多角度光束压制的棱镜裁决者。',
+    unlocked: false
+  },
+  {
+    id: 'obsidian',
+    name: '黑曜巨像',
+    subtitle: '第 4 章 · 重装熔炉',
+    midBossName: '碎甲卫士',
+    finalBossName: '黑曜巨像',
+    color: 0xef4444,
+    hexColor: '#f87171',
+    tags: ['重甲', '冲击'],
+    desc: '第 10 关阻截碎甲卫士，第 20 关迎战超高护甲的黑曜巨像。',
+    unlocked: false
+  }
+];
+
+/** 开发者默认配置 */
+export const DEV_DEFAULT: DevConfig = {
+  enemyHpMult: 1.0,
+  bossHpMult: 1.0
+};
+
+/** 用户已调定的干脆档屏幕震动默认参数 */
+export const SHAKE_DEFAULT: ShakeConfig = {
+  shakeMultiplier: 1.1,
+  maxShake: 4,
+  decayPerSec: 80,
+  hit: 1.1,
+  crit: 1.7,
+  kill: 1.4,
+  boom: 2.8,
+  hurt: 3.2,
+  bossKill: 4.8
+};
+
+/** 集中管理打击感（Game Feel）参数 */
+export const FEEL_CONFIG: FeelConfig = {
+  hitStop: {
+    enabled: true,
+    hitMs: 40,
+    critMs: 40,
+    killMs: 48,
+    bossKillMs: 90,
+    cooldownMs: 85
+  },
+  knockback: {
+    bullet: 195,
+    melee: 350,
+    arc: 120,
+    splash: 270,
+    easeDecay: 0.008,
+    tankResist: 0.35,
+    bossResist: 0.08
+  },
+  visual: {
+    enemyFlashSec: 0.11,
+    playerFlashSec: 0.16,
+    squashScale: 0.28,
+    squashDecay: 3.8
+  },
+  particles: {
+    hitCount: 7,
+    critCount: 12,
+    killCount: 14,
+    boomCount: 22,
+    bossKillCount: 36,
+    hitSpeed: 210,
+    boomSpeed: 270
+  },
+  audio: {
+    masterVol: 0.9,
+    hitNoiseDur: 0.045,
+    hitFilterFreq: 1850,
+    hitToneStart: 290,
+    hitToneEnd: 74,
+    boomNoiseDur: 0.25,
+    boomFilterFreq: 540,
+    boomToneStart: 150,
+    boomToneEnd: 34
+  }
+};
+
+export const INITIAL_PLAYER_STATS: PlayerStats = {
+  hp: 65,
+  maxHp: 65,
+  shield: 20,
+  maxShield: 20,
+  baseSpeed: 255,
+  speedPct: 0,
+  dmgPct: 0,
+  atkSpd: 25,
+  crit: 5,
+  armor: 0,
+  dodge: 0,
+  lifesteal: 0,
+  pickup: 105,
+  harvesting: 0,
+  luck: 0
+};
+
+export const TAG_INFO: Record<WeaponTag, { color: string; bonus: string }> = {
+  '科技': { color: '#22d3ee', bonus: '攻速' },
+  '雷电': { color: '#facc15', bonus: '弹跳伤害' },
+  '震荡': { color: '#fb923c', bonus: '护甲&击退' }
+};
+
+export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
+  repulsor: {
+    id: 'repulsor',
+    name: '掌心激光炮',
+    tags: ['科技'],
+    desc: '高速发射蓝色能量弹，高阶穿透敌人',
+    baseDmg: 11,
+    cooldown: 0.48,
+    range: 420,
+    speed: 680,
+    basePrice: 18,
+    color: 0x22d3ee,
+    hexColor: '#22d3ee'
+  },
+  missile: {
+    id: 'missile',
+    name: '追踪微导弹',
+    tags: ['科技', '震荡'],
+    desc: '自动追踪并引发小范围工业爆破',
+    baseDmg: 18,
+    cooldown: 1.08,
+    range: 480,
+    speed: 350,
+    basePrice: 24,
+    color: 0xf97316,
+    hexColor: '#f97316',
+    splash: 72
+  },
+  drone: {
+    id: 'drone',
+    name: '浮游无人机',
+    tags: ['科技'],
+    desc: '射速极快的小光束，擅长补刀收割',
+    baseDmg: 6,
+    cooldown: 0.25,
+    range: 370,
+    speed: 730,
+    basePrice: 22,
+    color: 0x38bdf8,
+    hexColor: '#38bdf8'
+  },
+  arc: {
+    id: 'arc',
+    name: '电弧冲击环',
+    tags: ['雷电'],
+    desc: '发射闪电链，在机器人之间弹跳',
+    baseDmg: 13,
+    cooldown: 0.85,
+    range: 390,
+    speed: 540,
+    basePrice: 22,
+    color: 0xfacc15,
+    hexColor: '#facc15'
+  },
+  baton: {
+    id: 'baton',
+    name: '脉冲护盾波',
+    tags: ['震荡'],
+    desc: '近身横扫冲击波，大幅击退小兵',
+    baseDmg: 19,
+    cooldown: 0.78,
+    range: 185,
+    speed: 0,
+    basePrice: 19,
+    color: 0xfb923c,
+    hexColor: '#fb923c',
+    melee: true,
+    knockback: 350
+  }
+};
+
+export const ITEM_POOL: ItemDef[] = [
+  { id: 'arc_core', name: '迷你反应堆', tier: 2, price: 24, desc: '+15%伤害 +10%攻速 -4生命', stats: { dmgPct: 15, atkSpd: 10, maxHp: -4 } },
+  { id: 'titan_plate', name: '纳米护甲片', tier: 2, price: 22, desc: '+12护盾 +2护甲 -3%移速', stats: { maxShield: 12, armor: 2, speedPct: -3 } },
+  { id: 'jet_boots', name: '火箭小靴子', tier: 1, price: 16, desc: '+12%移速 +6%闪避', stats: { speedPct: 12, dodge: 6 } },
+  { id: 'target_chip', name: '瞄准芯片', tier: 2, price: 20, desc: '+10%暴击 +8%伤害', stats: { crit: 10, dmgPct: 8 } },
+  { id: 'battery', name: '超级充电宝', tier: 1, price: 15, desc: '+10生命 +10护盾', stats: { maxHp: 10, maxShield: 10 } },
+  { id: 'magnet', name: '吸金小磁铁', tier: 1, price: 14, desc: '+50拾取范围 +8收获', stats: { pickup: 50, harvesting: 8 } },
+  { id: 'overclock', name: '超频散热扇', tier: 3, price: 32, desc: '+22%攻速 +10%暴击 -1护甲', stats: { atkSpd: 22, crit: 10, armor: -1 } },
+  { id: 'piggy', name: '齿轮存钱罐', tier: 2, price: 22, desc: '+15收获 +12幸运 -5%伤害', stats: { harvesting: 15, luck: 12, dmgPct: -5 } },
+  { id: 'lifesteal', name: '修复纳米虫', tier: 2, price: 24, desc: '+8%吸血 +6生命', stats: { lifesteal: 8, maxHp: 6 } },
+  { id: 'clover', name: '幸运涂装', tier: 1, price: 16, desc: '+18幸运 +5%闪避', stats: { luck: 18, dodge: 5 } },
+  { id: 'heavy_core', name: '重装动力炉', tier: 3, price: 35, desc: '+28%伤害 +2护甲 -8%移速', stats: { dmgPct: 28, armor: 2, speedPct: -8 } },
+  { id: 'repair_kit', name: '快充胶带', tier: 1, price: 15, desc: '+12生命 +4收获', stats: { maxHp: 12, harvesting: 4 } }
+];
+
+export const LEVELUP_POOL: LevelUpOption[] = [
+  { name: '火力增幅', desc: '+12% 伤害', stats: { dmgPct: 12 } },
+  { name: '极速充能', desc: '+14% 攻击速度', stats: { atkSpd: 14 } },
+  { name: '装甲加固', desc: '+14 最大生命', stats: { maxHp: 14 } },
+  { name: '护盾扩容', desc: '+15 最大护盾 · +1 护甲', stats: { maxShield: 15, armor: 1 } },
+  { name: '推进器升级', desc: '+10% 移速 · +6% 闪避', stats: { speedPct: 10, dodge: 6 } },
+  { name: '幸运核心', desc: '+15 幸运 · +10 收获', stats: { luck: 15, harvesting: 10 } },
+  { name: '暴击校准', desc: '+10% 暴击率', stats: { crit: 10 } },
+  { name: '纳米吸血', desc: '+6% 生命窃取 · +8 生命', stats: { lifesteal: 6, maxHp: 8 } },
+  { name: '迷你反应堆', desc: '+15% 伤害 · +10% 攻速', stats: { dmgPct: 15, atkSpd: 10 } },
+  { name: '纳米护甲片', desc: '+12 护盾 · +2 护甲', stats: { maxShield: 12, armor: 2 } },
+  { name: '瞄准芯片', desc: '+10% 暴击 · +8% 伤害', stats: { crit: 10, dmgPct: 8 } },
+  { name: '超频散热扇', desc: '+20% 攻速 · +8% 暴击', stats: { atkSpd: 20, crit: 8 } },
+  { name: '吸金磁铁', desc: '+50 拾取范围 · +8 收获', stats: { pickup: 50, harvesting: 8 } },
+  { name: '超级充电宝', desc: '+10 生命 · +10 护盾', stats: { maxHp: 10, maxShield: 10 } }
+];
+
+export function getWaveDuration(wave: number): number {
+  if (wave === 1) return 20;
+  if (wave === 2) return 22;
+  if (wave === 3) return 25;
+  if (wave <= 5) return 30;
+  if (wave <= 7) return 32;
+  if (wave <= 9) return 35;
+  if (wave === 10) return 45;
+  if (wave <= 15) return 35;
+  if (wave <= 19) return 40;
+  if (wave === 20) return 60;
+  if (wave % 10 === 0) return 60;
+  if (wave % 5 === 0) return 50;
+  return 40;
+}
+
+export interface WaveSpawnConfig {
+  maxEnemies: number;
+  interval: number;
+  packSize: number;
+}
+
+const WAVE_SPAWN_TABLE: Record<number, WaveSpawnConfig> = {
+  1:  { maxEnemies: 15,  interval: 1.15, packSize: 2 },
+  2:  { maxEnemies: 20,  interval: 1.05, packSize: 2 },
+  3:  { maxEnemies: 25,  interval: 0.88, packSize: 3 },
+  4:  { maxEnemies: 30,  interval: 0.82, packSize: 3 },
+  5:  { maxEnemies: 40,  interval: 0.74, packSize: 4 },
+  6:  { maxEnemies: 55,  interval: 0.62, packSize: 4 },
+  7:  { maxEnemies: 70,  interval: 0.50, packSize: 5 },
+  8:  { maxEnemies: 85,  interval: 0.44, packSize: 6 },
+  9:  { maxEnemies: 100, interval: 0.38, packSize: 7 },
+  10: { maxEnemies: 100, interval: 0.65, packSize: 5 },
+  11: { maxEnemies: 120, interval: 0.40, packSize: 7 },
+  12: { maxEnemies: 140, interval: 0.36, packSize: 8 },
+  13: { maxEnemies: 160, interval: 0.30, packSize: 9 },
+  14: { maxEnemies: 180, interval: 0.27, packSize: 10 },
+  15: { maxEnemies: 200, interval: 0.22, packSize: 12 },
+  16: { maxEnemies: 230, interval: 0.20, packSize: 13 },
+  17: { maxEnemies: 260, interval: 0.18, packSize: 15 },
+  18: { maxEnemies: 300, interval: 0.16, packSize: 16 },
+  19: { maxEnemies: 350, interval: 0.14, packSize: 18 },
+  20: { maxEnemies: 350, interval: 0.38, packSize: 10 }
+};
+
+export function getWaveSpawnConfig(wave: number): WaveSpawnConfig {
+  return WAVE_SPAWN_TABLE[wave] ?? { maxEnemies: MAX_ENEMIES_HARD_CAP, interval: 0.14, packSize: 18 };
+}
+
+export function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}

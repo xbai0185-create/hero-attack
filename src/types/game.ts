@@ -1,0 +1,232 @@
+export type SceneKey = 'BootScene' | 'MenuScene' | 'GameScene' | 'GameOverScene';
+
+export type WeaponId = 'repulsor' | 'missile' | 'drone' | 'arc' | 'baton';
+export type WeaponTag = '科技' | '雷电' | '震荡';
+export type EnemyKind = 'chaser' | 'dasher' | 'tank' | 'shooter' | 'boss';
+export type PickupKind = 'gear' | 'heal';
+
+export type ButtonVariant = 'primary' | 'secondary' | 'warning' | 'info' | 'ghost' | 'danger';
+export type DifficultyId = 'baby' | 'easy' | 'normal' | 'hard' | 'hell';
+
+export type BossTier = 'mid' | 'final';
+
+export interface DifficultyDef {
+  id: DifficultyId;
+  name: string;
+  desc: string;
+  colorHex: string;
+  borderColor: number;
+  note?: string;
+  hpMult: number;
+  dmgMult: number;
+  speedMult: number;
+  spawnMult: number;
+  bossCdMult: number;
+}
+
+export interface BossChapterDef {
+  id: string;
+  name: string;
+  subtitle: string;
+  midBossName: string;
+  finalBossName: string;
+  color: number;
+  hexColor: string;
+  tags: string[];
+  desc: string;
+  unlocked: boolean;
+}
+
+export interface HeroDef {
+  id: string;
+  name: string;
+  subtitle: string;
+  unlocked: boolean;
+  tags: string[];
+  perks: string[];
+  desc: string;
+  accentHex: string;
+}
+
+export interface GameSettings {
+  muted: boolean;
+  volume: number; // 0..1
+  shakeScale: number; // 0..2 multiplier on top of SHAKE_DEFAULT
+}
+
+export interface ItemDetailPayload {
+  kind: 'weapon' | 'item';
+  iconId: string;
+  name: string;
+  tier: 1 | 2 | 3 | 4;
+  tags?: WeaponTag[];
+  statsText: string;
+  desc: string;
+  accentColor: number;
+  price?: number;
+}
+
+export interface PlayerStats {
+  hp: number;
+  maxHp: number;
+  shield: number;
+  maxShield: number;
+  baseSpeed: number;
+  speedPct: number;
+  dmgPct: number;
+  atkSpd: number;
+  crit: number;
+  armor: number;
+  dodge: number;
+  lifesteal: number;
+  pickup: number;
+  harvesting: number;
+  luck: number;
+}
+
+export interface StatDelta {
+  maxHp?: number;
+  maxShield?: number;
+  speedPct?: number;
+  dmgPct?: number;
+  atkSpd?: number;
+  crit?: number;
+  armor?: number;
+  dodge?: number;
+  lifesteal?: number;
+  pickup?: number;
+  harvesting?: number;
+  luck?: number;
+}
+
+export interface WeaponDef {
+  id: WeaponId;
+  name: string;
+  tags: WeaponTag[];
+  desc: string;
+  baseDmg: number;
+  cooldown: number;
+  range: number;
+  speed: number;
+  basePrice: number;
+  color: number;
+  hexColor: string;
+  splash?: number;
+  melee?: boolean;
+  knockback?: number;
+}
+
+export interface EquippedWeapon {
+  defId: WeaponId;
+  tier: 1 | 2 | 3 | 4;
+  cd: number;
+  angle: number;
+  kick: number;
+  x: number;
+  y: number;
+}
+
+export interface ItemDef {
+  id: string;
+  name: string;
+  tier: 1 | 2 | 3;
+  price: number;
+  desc: string;
+  stats: StatDelta;
+}
+
+export interface LevelUpOption {
+  name: string;
+  desc: string;
+  stats: StatDelta;
+}
+
+export interface ShopOffer {
+  kind: 'weapon' | 'item';
+  defId?: WeaponId;
+  tier?: 1 | 2 | 3 | 4;
+  item?: ItemDef;
+  price: number;
+  locked: boolean;
+  bought: boolean;
+}
+
+export interface ShakeConfig {
+  shakeMultiplier: number;
+  maxShake: number;
+  decayPerSec: number;
+  hit: number;
+  crit: number;
+  kill: number;
+  boom: number;
+  hurt: number;
+  bossKill: number;
+}
+
+export interface FeelConfig {
+  hitStop: {
+    enabled: boolean;
+    hitMs: number;
+    critMs: number;
+    killMs: number;
+    bossKillMs: number;
+    cooldownMs: number;
+  };
+  knockback: {
+    bullet: number;
+    melee: number;
+    arc: number;
+    splash: number;
+    easeDecay: number;
+    tankResist: number;
+    bossResist: number;
+  };
+  visual: {
+    enemyFlashSec: number;
+    playerFlashSec: number;
+    squashScale: number;
+    squashDecay: number;
+  };
+  particles: {
+    hitCount: number;
+    critCount: number;
+    killCount: number;
+    boomCount: number;
+    bossKillCount: number;
+    hitSpeed: number;
+    boomSpeed: number;
+  };
+  audio: {
+    masterVol: number;
+    hitNoiseDur: number;
+    hitFilterFreq: number;
+    hitToneStart: number;
+    hitToneEnd: number;
+    boomNoiseDur: number;
+    boomFilterFreq: number;
+    boomToneStart: number;
+    boomToneEnd: number;
+  };
+}
+
+export interface DevConfig {
+  enemyHpMult: number;
+  bossHpMult: number;
+}
+
+export interface GameOverData {
+  win: boolean;
+  wave: number;
+  level: number;
+  kills: number;
+  gears: number;
+  endless: boolean;
+  difficulty?: DifficultyId;
+  bestWave?: number;
+  isNewRecord?: boolean;
+}
+
+export interface GameEvents {
+  onWaveFinished?: (wave: number) => void;
+  onGameOver?: (data: GameOverData) => void;
+}

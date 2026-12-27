@@ -1,0 +1,483 @@
+import * as Phaser from 'phaser';
+import type { ButtonVariant, GameSettings, StatDelta } from '../types/game';
+import { BEST_WAVE_KEY, clamp, DEFAULT_SETTINGS, SETTINGS_KEY, UI_THEME } from './constants';
+
+export interface PanelOptions {
+  fill?: number;
+  fillAlpha?: number;
+  border?: number;
+  borderWidth?: number;
+  radius?: number;
+  accentTop?: number;
+  rivets?: boolean;
+  headerHeight?: number;
+  glowColor?: number;
+  glowAlpha?: number;
+}
+
+/**
+ * 绘制方案 A 锐利暗黑矩形面板（0 圆角、纯黑/深炭灰底色、无铆钉与斜纹装饰）
+ */
+export function drawIndustrialPanel(
+  g: Phaser.GameObjects.Graphics,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  opts: PanelOptions = {}
+): void {
+  const fill = opts.fill ?? UI_THEME.panel;
+  const fillAlpha = opts.fillAlpha ?? 0.96;
+  const border = opts.border ?? UI_THEME.border;
+  const bw = opts.borderWidth ?? 1.5;
+
+  // 可选品质微光（仅在商品卡/稀有卡片使用）
+  if (opts.glowColor !== undefined) {
+    const ga = opts.glowAlpha ?? 0.14;
+    g.lineStyle(4, opts.glowColor, ga);
+    g.strokeRect(x - 1, y - 1, w + 2, h + 2);
+  }
+
+  // 主底板（严格直角矩形）
+  g.fillStyle(fill, fillAlpha);
+  g.fillRect(x, y, w, h);
+
+  // 可选标题栏背景
+  if (opts.headerHeight && opts.headerHeight > 0) {
+    g.fillStyle(UI_THEME.panelElevated, 0.98);
+    g.fillRect(x + 1, y + 1, w - 2, opts.headerHeight);
+    g.lineStyle(1, UI_THEME.border, 1);
+    g.lineBetween(x + 1, y + opts.headerHeight + 1, x + w - 1, y + opts.headerHeight + 1);
+  }
+
+  // 锐利外框
+  g.lineStyle(bw, border, 1);
+  g.strokeRect(x, y, w, h);
+
+  // 顶部强调细条
+  if (opts.accentTop !== undefined) {
+    g.fillStyle(opts.accentTop, 1);
+    g.fillRect(x, y, w, 7);
+  }
+}
+
+/**
+ * 绘制 DRG:S 风格四角瞄准框 ⌜ ⌝ ⌞ ⌟
+ */
+export function drawCornerReticle(
+  g: Phaser.GameObjects.Graphics,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  color = 0xffffff,
+  len = 11,
+  thickness = 2
+): void {
+  const l = Math.min(len, w / 3, h / 3);
+  g.lineStyle(thickness, color, 1);
+  // 左上 ⌜
+  g.lineBetween(x, y + l, x, y);
+  g.lineBetween(x, y, x + l, y);
+  // 右上 ⌝
+  g.lineBetween(x + w - l, y, x + w, y);
+  g.lineBetween(x + w, y, x + w, y + l);
+  // 左下 ⌞
+  g.lineBetween(x, y + h - l, x, y + h);
+  g.lineBetween(x, y + h, x + l, y + h);
+  // 右下 ⌟
+  g.lineBetween(x + w - l, y + h, x + w, y + h);
+  g.lineBetween(x + w, y + h - l, x + w, y + h);
+}
+
+/** 保留导出签名以兼容旧引用，方案 A 中不再绘制斜纹警示条 */
+export function drawHazardStripe(
+  _g: Phaser.GameObjects.Graphics,
+  _x: number,
+  _y: number,
+  _w: number,
+  _h: number,
+  _color: number = UI_THEME.accentOrange,
+  _alpha = 0
+): void {
+  // 方案 A：移除斜纹装饰
+}
+
+/** 扁平锐利进度条（无圆角、无反光带） */
+export function drawIndustrialGauge(
+  g: Phaser.GameObjects.Graphics,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  ratio: number,
+  fillColor: number,
+  _segments = 0
+): void {
+  const clamped = clamp(ratio, 0, 1);
+  g.fillStyle(UI_THEME.panelInner, 0.92);
+  g.fillRect(x, y, w, h);
+
+  if (clamped > 0.005) {
+    const fw = Math.max(2, (w - 2) * clamped);
+    g.fillStyle(fillColor, 1);
+    g.fillRect(x + 1, y + 1, fw, h - 2);
+  }
+
+  g.lineStyle(1, UI_THEME.borderStrong, 0.85);
+  g.strokeRect(x, y, w, h);
+}
+
+interface VariantPalette {
+  bg: number;
+  hover: number;
+  selected: number;
+  border: number;
+  text: string;
+}
+
+const BUTTON_PALETTES: Record<ButtonVariant, VariantPalette> = {
+  primary: { bg: 0xf59e0b, hover: 0xfbbf24, selected: 0xfde047, border: 0xfbbf24, text: '#09090b' },
+  secondary: { bg: 0x15171b, hover: 0x22252c, selected: 0x1c1f25, border: 0x3b3f4a, text: '#f4f4f5' },
+  warning: { bg: 0xd97706, hover: 0xf59e0b, selected: 0xfbbf24, border: 0xfde047, text: '#09090b' },
+  info: { bg: 0x0e1821, hover: 0x172936, selected: 0x1e3547, border: 0x38bdf8, text: '#e0f2fe' },
+  ghost: { bg: 0x090a0c, hover: 0x181a1f, selected: 0x181a1f, border: 0x2d3038, text: '#a1a1aa' },
+  danger: { bg: 0x1f0d0f, hover: 0x3b1519, selected: 0x451a1f, border: 0xef4444, text: '#fecaca' }
+};
+
+export interface IndustrialButton {
+  container: Phaser.GameObjects.Container;
+  setLabel: (label: string) => void;
+  setSelected: (selected: boolean) => void;
+  setDisabled: (disabled: boolean) => void;
+  destroy: () => void;
+}
+
+export interface ButtonOptions {
+  fontSize?: number;
+  selected?: boolean;
+  disabled?: boolean;
+  depth?: number;
+}
+
+/**
+ * 方案 A 锐利暗黑按钮（0 圆角、悬停/选中时显示白色四角瞄准框）
+ */
+export function createIndustrialButton(
+  scene: Phaser.Scene,
+  cx: number,
+  cy: number,
+  w: number,
+  h: number,
+  label: string,
+  variant: ButtonVariant,
+  onClick: () => void,
+  opts: ButtonOptions = {}
+): IndustrialButton {
+  const container = scene.add.container(cx, cy).setDepth(opts.depth ?? 10);
+  const g = scene.add.graphics();
+  const txt = scene.add.text(0, 0, label, {
+    fontFamily: UI_THEME.font,
+    fontSize: `${opts.fontSize ?? 15}px`,
+    fontStyle: 'bold',
+    color: BUTTON_PALETTES[variant].text
+  }).setOrigin(0.5);
+
+  const zone = scene.add.zone(0, 0, w, h).setInteractive({ useHandCursor: !opts.disabled });
+  container.add([g, txt, zone]);
+
+  let isHover = false;
+  let isDown = false;
+  let isSelected = Boolean(opts.selected);
+  let isDisabled = Boolean(opts.disabled);
+
+  const redraw = () => {
+    g.clear();
+    const p = BUTTON_PALETTES[variant];
+    const hw = w / 2;
+    const hh = h / 2;
+
+    if (isDisabled) {
+      g.fillStyle(0x0b0c0e, 0.9);
+      g.fillRect(-hw, -hh, w, h);
+      g.lineStyle(1, 0x262930, 0.9);
+      g.strokeRect(-hw, -hh, w, h);
+      txt.setColor('#52525b');
+      txt.setY(0);
+      zone.input && (zone.input.cursor = 'default');
+      return;
+    }
+
+    const fill = isSelected ? p.selected : isHover ? p.hover : p.bg;
+    const border = isSelected || isHover ? (variant === 'primary' || variant === 'warning' ? 0xffffff : 0xffffff) : p.border;
+    g.fillStyle(fill, isDown ? 0.85 : 0.98);
+    g.fillRect(-hw, -hh, w, h);
+    g.lineStyle(isSelected ? 1.5 : 1, border, isHover || isSelected ? 0.95 : 0.9);
+    g.strokeRect(-hw, -hh, w, h);
+
+    if (isHover || isSelected) {
+      drawCornerReticle(g, -hw - 2, -hh - 2, w + 4, h + 4, 0xffffff, 7, 1.5);
+    }
+
+    txt.setColor(variant === 'warning' || variant === 'primary' ? '#09090b' : p.text);
+    txt.setY(isDown ? 1 : 0);
+    zone.input && (zone.input.cursor = 'pointer');
+  };
+
+  zone.on('pointerover', () => {
+    isHover = true;
+    redraw();
+  });
+  zone.on('pointerout', () => {
+    isHover = false;
+    isDown = false;
+    redraw();
+  });
+  zone.on('pointerdown', () => {
+    if (isDisabled) return;
+    isDown = true;
+    redraw();
+  });
+  zone.on('pointerup', () => {
+    if (isDisabled) return;
+    const wasDown = isDown;
+    isDown = false;
+    redraw();
+    if (wasDown) onClick();
+  });
+
+  redraw();
+
+  return {
+    container,
+    setLabel: (l: string) => txt.setText(l),
+    setSelected: (s: boolean) => { isSelected = s; redraw(); },
+    setDisabled: (d: boolean) => { isDisabled = d; if (d) { isHover = false; isDown = false; } redraw(); },
+    destroy: () => container.destroy()
+  };
+}
+
+/** 将 StatDelta 格式化为简洁的绿正/红负词条行 */
+export interface StatLine {
+  text: string;
+  positive: boolean;
+}
+
+const STAT_LABELS: Array<[keyof StatDelta, string, string]> = [
+  ['dmgPct', '伤害', '%'],
+  ['atkSpd', '攻速', '%'],
+  ['crit', '暴击', '%'],
+  ['maxHp', '最大生命', ''],
+  ['maxShield', '最大护盾', ''],
+  ['armor', '护甲', ''],
+  ['dodge', '闪避', '%'],
+  ['lifesteal', '吸血', '%'],
+  ['speedPct', '移速', '%'],
+  ['pickup', '拾取范围', ''],
+  ['harvesting', '收获', ''],
+  ['luck', '幸运', '']
+];
+
+export function formatStatDeltaLines(stats: StatDelta): StatLine[] {
+  const out: StatLine[] = [];
+  for (const [key, label, unit] of STAT_LABELS) {
+    const val = stats[key];
+    if (typeof val !== 'number' || val === 0) continue;
+    const sign = val > 0 ? '+' : '';
+    out.push({ text: `${sign}${val}${unit} ${label}`, positive: val > 0 });
+  }
+  return out;
+}
+
+/** 绘制简洁统一的矢量图标 */
+export function drawUiIcon(
+  g: Phaser.GameObjects.Graphics,
+  iconId: string,
+  cx: number,
+  cy: number,
+  size: number,
+  color: number
+): void {
+  const r = size * 0.44;
+  g.lineStyle(1.8, color, 1);
+  g.fillStyle(color, 0.2);
+
+  switch (iconId) {
+    case 'repulsor':
+      g.fillCircle(cx, cy, r * 0.78);
+      g.strokeCircle(cx, cy, r * 0.78);
+      g.fillStyle(color, 1);
+      g.fillCircle(cx, cy, r * 0.32);
+      g.lineBetween(cx - r, cy, cx - r * 0.48, cy);
+      g.lineBetween(cx + r * 0.48, cy, cx + r, cy);
+      g.lineBetween(cx, cy - r, cx, cy - r * 0.48);
+      g.lineBetween(cx, cy + r * 0.48, cx, cy + r);
+      break;
+    case 'missile':
+      g.fillRect(cx - r * 0.8, cy - r * 0.28, r * 1.3, r * 0.56);
+      g.strokeRect(cx - r * 0.8, cy - r * 0.28, r * 1.3, r * 0.56);
+      g.fillStyle(color, 1);
+      g.fillTriangle(cx + r * 0.5, cy - r * 0.28, cx + r, cy, cx + r * 0.5, cy + r * 0.28);
+      g.fillTriangle(cx - r * 0.95, cy - r * 0.28, cx - r * 0.58, cy, cx - r * 0.95, cy + r * 0.28);
+      break;
+    case 'drone':
+      g.fillTriangle(cx, cy - r * 0.8, cx + r * 0.85, cy + r * 0.55, cx - r * 0.85, cy + r * 0.55);
+      g.strokeTriangle(cx, cy - r * 0.8, cx + r * 0.85, cy + r * 0.55, cx - r * 0.85, cy + r * 0.55);
+      g.fillStyle(color, 1);
+      g.fillCircle(cx, cy + r * 0.12, r * 0.22);
+      break;
+    case 'arc':
+      g.lineStyle(2.2, color, 1);
+      g.beginPath();
+      g.moveTo(cx + r * 0.2, cy - r * 0.9);
+      g.lineTo(cx - r * 0.45, cy - r * 0.05);
+      g.lineTo(cx + r * 0.12, cy - r * 0.05);
+      g.lineTo(cx - r * 0.25, cy + r * 0.9);
+      g.strokePath();
+      break;
+    case 'baton':
+      g.strokeCircle(cx, cy, r * 0.8);
+      g.fillStyle(color, 1);
+      g.fillRect(cx - r * 0.65, cy - 2, r * 1.3, 4);
+      g.strokeCircle(cx, cy, r * 0.4);
+      break;
+    case 'hp':
+      g.fillStyle(color, 0.95);
+      g.fillRect(cx - r * 0.24, cy - r * 0.72, r * 0.48, r * 1.44);
+      g.fillRect(cx - r * 0.72, cy - r * 0.24, r * 1.44, r * 0.48);
+      break;
+    case 'shield':
+      g.beginPath();
+      g.moveTo(cx, cy - r * 0.82);
+      g.lineTo(cx + r * 0.7, cy - r * 0.44);
+      g.lineTo(cx + r * 0.58, cy + r * 0.34);
+      g.lineTo(cx, cy + r * 0.85);
+      g.lineTo(cx - r * 0.58, cy + r * 0.34);
+      g.lineTo(cx - r * 0.7, cy - r * 0.44);
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      break;
+    case 'gear':
+      g.fillStyle(color, 0.95);
+      g.fillCircle(cx, cy, r * 0.54);
+      for (let i = 0; i < 6; i++) {
+        const a = (Math.PI / 3) * i;
+        g.fillCircle(cx + Math.cos(a) * r * 0.6, cy + Math.sin(a) * r * 0.6, r * 0.17);
+      }
+      g.fillStyle(UI_THEME.panelInner, 1);
+      g.fillCircle(cx, cy, r * 0.24);
+      break;
+    case 'dmg':
+      g.fillStyle(color, 0.95);
+      g.fillTriangle(cx, cy - r * 0.85, cx + r * 0.7, cy + r * 0.45, cx - r * 0.7, cy + r * 0.45);
+      break;
+    case 'speed':
+      g.lineStyle(2, color, 1);
+      g.lineBetween(cx - r * 0.75, cy - r * 0.3, cx + r * 0.6, cy - r * 0.3);
+      g.lineBetween(cx - r * 0.4, cy + r * 0.3, cx + r * 0.85, cy + r * 0.3);
+      break;
+    case 'crit':
+      g.strokeCircle(cx, cy, r * 0.6);
+      g.lineBetween(cx - r * 0.9, cy, cx + r * 0.9, cy);
+      g.lineBetween(cx, cy - r * 0.9, cx, cy + r * 0.9);
+      break;
+    case 'luck':
+      g.fillStyle(color, 0.9);
+      g.fillCircle(cx - r * 0.28, cy - r * 0.25, r * 0.3);
+      g.fillCircle(cx + r * 0.28, cy - r * 0.25, r * 0.3);
+      g.fillCircle(cx - r * 0.28, cy + r * 0.25, r * 0.3);
+      g.fillCircle(cx + r * 0.28, cy + r * 0.25, r * 0.3);
+      break;
+    default: {
+      g.fillRect(cx - r * 0.56, cy - r * 0.56, r * 1.12, r * 1.12);
+      g.strokeRect(cx - r * 0.56, cy - r * 0.56, r * 1.12, r * 1.12);
+      g.fillStyle(color, 0.95);
+      g.fillRect(cx - r * 0.2, cy - r * 0.2, r * 0.4, r * 0.4);
+      break;
+    }
+  }
+}
+
+export function loadGameSettings(): GameSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<GameSettings>;
+    return {
+      muted: typeof parsed.muted === 'boolean' ? parsed.muted : DEFAULT_SETTINGS.muted,
+      volume: typeof parsed.volume === 'number' ? clamp(parsed.volume, 0, 1) : DEFAULT_SETTINGS.volume,
+      shakeScale: typeof parsed.shakeScale === 'number' ? clamp(parsed.shakeScale, 0, 2) : DEFAULT_SETTINGS.shakeScale
+    };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+export function saveGameSettings(settings: GameSettings): void {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // 忽略受限环境下的存储错误
+  }
+}
+
+export function loadBestWave(): number {
+  try {
+    const raw = localStorage.getItem(BEST_WAVE_KEY);
+    if (!raw) return 0;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** 若刷新本地最高波次记录，则返回 true */
+export function saveBestWave(wave: number): boolean {
+  const normalized = Math.floor(wave);
+  if (!Number.isFinite(normalized) || normalized <= 0) return false;
+  const prev = loadBestWave();
+  if (normalized <= prev) return false;
+  try {
+    localStorage.setItem(BEST_WAVE_KEY, String(normalized));
+  } catch {
+    // 忽略受限环境下的存储错误
+  }
+  return true;
+}
+
+export function resetBestWave(): void {
+  try {
+    localStorage.removeItem(BEST_WAVE_KEY);
+  } catch {
+    // 忽略受限环境下的存储错误
+  }
+}
+
+/**
+ * 中英文混排按像素宽度自动换行（解决 Phaser 默认 wordWrap 只按空格换行导致中文溢出卡片）
+ */
+export function wrapCjkText(text: string, maxWidthPx: number, fontSize: number): string {
+  const safeWidth = Math.max(fontSize, maxWidthPx * 0.94);
+  const paragraphs = text.split('\n');
+  const wrapped: string[] = [];
+
+  for (const para of paragraphs) {
+    let line = '';
+    let width = 0;
+    for (const ch of para) {
+      const charW = ch.charCodeAt(0) > 127 ? fontSize * 1.02 : fontSize * 0.56;
+      if (line.length > 0 && width + charW > safeWidth) {
+        wrapped.push(line);
+        line = ch;
+        width = charW;
+      } else {
+        line += ch;
+        width += charW;
+      }
+    }
+    if (line.length > 0) wrapped.push(line);
+  }
+  return wrapped.join('\n');
+}
