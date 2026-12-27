@@ -4,16 +4,17 @@ import { GameOverScene } from './scenes/GameOverScene';
 import { GameScene } from './scenes/GameScene';
 import { MenuScene } from './scenes/MenuScene';
 import { GAME_HEIGHT, GAME_WIDTH } from './utils/constants';
+import { initMobileHud } from './utils/device';
 
 /**
- * 引擎初始化与全局配置（Phaser 4 wildcard import + 全设备自适应缩放与多点触控）
+ * 引擎初始化与全局配置（Phaser 4 + 全屏幕比例自适应 + 触控大按钮 HUD）
  */
 const config: Phaser.Types.Core.GameConfig = {
   type: Phaser.AUTO,
   parent: 'game-container',
   width: GAME_WIDTH,
   height: GAME_HEIGHT,
-  backgroundColor: '#0e141e',
+  backgroundColor: '#14161a',
   input: {
     activePointers: 3
   },
@@ -40,10 +41,5 @@ const refreshScale = () => {
 window.addEventListener('orientationchange', refreshScale);
 window.visualViewport?.addEventListener('resize', refreshScale);
 
-// 竖屏提示遮罩：允许用户一键关闭并继续竖屏游玩
-const rotateOverlay = document.getElementById('rotate-overlay');
-const rotateDismiss = document.getElementById('rotate-dismiss');
-rotateDismiss?.addEventListener('click', () => {
-  rotateOverlay?.classList.add('dismissed');
-  refreshScale();
-});
+// 初始化全屏切换与触控设备专属大按钮 HUD
+initMobileHud(refreshScale);

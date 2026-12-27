@@ -21,7 +21,15 @@ import type {
   WeaponId
 } from '../types/game';
 import { sound } from '../utils/audio';
-import { isGamepadPausePressed, isTouchDevice, readGamepadMove } from '../utils/device';
+import {
+  bindHudBridge,
+  isGamepadPausePressed,
+  isTouchDevice,
+  mobileInput,
+  readGamepadMove,
+  syncHudState,
+  unbindHudBridge
+} from '../utils/device';
 import {
   clamp,
   DEFAULT_SETTINGS,
@@ -709,10 +717,42 @@ export class GameScene extends Phaser.Scene {
     this.input.on('pointerupoutside', onPointerEnd);
     this.input.on('gameout', resetDrag);
 
+    bindHudBridge(
+      {
+        onPause: () => {
+          sound.unlock();
+          this.togglePause();
+        },
+        onInventory: () => {
+          sound.unlock();
+          if (this.mode === 'playing') this.openInventory('playing');
+          else if (this.mode === 'inventory') this.closeInventory();
+        },
+        onMute: () => {
+          sound.unlock();
+          this.settings.muted = !this.settings.muted;
+          sound.setMuted(this.settings.muted);
+          saveGameSettings(this.settings);
+          this.muteBtn?.setLabel(this.settings.muted ? '静音' : '音效');
+          this.muteBtn?.setSelected(!this.settings.muted);
+          syncHudState(this.mode, this.settings.muted, this.training);
+        },
+        onTraining: () => {
+          if (!this.training) return;
+          sound.unlock();
+          if (this.mode === 'playing') this.openTrainingPanel();
+          else if (this.mode === 'training') { this.clearModal(); this.mode = 'playing'; }
+        }
+      },
+      this.training,
+      this.settings.muted
+    );
+
     const onWindowBlur = () => resetDrag();
     window.addEventListener('blur', onWindowBlur);
     this.events.once('shutdown', () => {
       window.removeEventListener('blur', onWindowBlur);
+      unbindHudBridge();
     });
   }
 
@@ -1118,6 +1158,8 @@ export class GameScene extends Phaser.Scene {
     const dt = Math.min(MAX_DT, delta / 1000);
     this.animT += dt;
 
+    syncHudState(this.mode, this.settings.muted, this.training);
+
     if (isGamepadPausePressed()) {
       this.togglePause();
     }
@@ -1168,7 +1210,10 @@ export class GameScene extends Phaser.Scene {
     if (this.cursors?.down.isDown || this.wasd?.S.isDown) my += 1;
     if (this.cursors?.left.isDown || this.wasd?.A.isDown) mx -= 1;
     if (this.cursors?.right.isDown || this.wasd?.D.isDown) mx += 1;
-    if (this.drag.active && Math.hypot(this.drag.dx, this.drag.dy) > 8) {
+    if (mobileInput.active) {
+      mx = mobileInput.mx;
+      my = mobileInput.my;
+    } else if (this.drag.active && Math.hypot(this.drag.dx, this.drag.dy) > 8) {
       mx = this.drag.dx / 46;
       my = this.drag.dy / 46;
     } else if (mx === 0 && my === 0) {
@@ -1385,7 +1430,10 @@ export class GameScene extends Phaser.Scene {
     if (this.cursors?.down.isDown || this.wasd?.S.isDown) my += 1;
     if (this.cursors?.left.isDown || this.wasd?.A.isDown) mx -= 1;
     if (this.cursors?.right.isDown || this.wasd?.D.isDown) mx += 1;
-    if (this.drag.active && Math.hypot(this.drag.dx, this.drag.dy) > 8) {
+    if (mobileInput.active) {
+      mx = mobileInput.mx;
+      my = mobileInput.my;
+    } else if (this.drag.active && Math.hypot(this.drag.dx, this.drag.dy) > 8) {
       mx = this.drag.dx / 46;
       my = this.drag.dy / 46;
     } else if (mx === 0 && my === 0) {
@@ -3430,10 +3478,10 @@ export class GameScene extends Phaser.Scene {
       f.obj.setPosition(f.wx - viewX, f.wy - viewY);
     }
 
-    // 虚拟摇杆（触控设备空闲时显示左下角轻量提示环）
+    // 画布自由拖拽摇杆（触控设备改用更清晰的常驻 DOM 摇杆，不再重复画小提示环）
     const jg = this.joystickG;
     jg.clear();
-    if (this.drag.active && this.mode === 'playing') {
+    if (!this.isTouch && this.drag.active && this.mode === 'playing') {
       jg.fillStyle(UI_THEME.panel, 0.45);
       jg.lineStyle(1.5, UI_THEME.accentCyan, 0.72);
       jg.fillCircle(this.drag.startX, this.drag.startY, 46);
@@ -3444,15 +3492,6 @@ export class GameScene extends Phaser.Scene {
       const dy = len > maxR ? (this.drag.dy / len) * maxR : this.drag.dy;
       jg.fillStyle(UI_THEME.accentOrange, 0.9);
       jg.fillCircle(this.drag.startX + dx, this.drag.startY + dy, 16);
-    } else if (this.isTouch && this.mode === 'playing') {
-      const hx = 104;
-      const hy = GAME_HEIGHT - 104;
-      jg.fillStyle(UI_THEME.panel, 0.22);
-      jg.lineStyle(1.5, UI_THEME.accentCyan, 0.28);
-      jg.fillCircle(hx, hy, 42);
-      jg.strokeCircle(hx, hy, 42);
-      jg.fillStyle(UI_THEME.accentCyan, 0.28);
-      jg.fillCircle(hx, hy, 12);
     }
 
     // Brotato 式左上浮层 HUD（无厚重顶栏）

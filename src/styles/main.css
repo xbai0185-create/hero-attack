@@ -14,12 +14,13 @@ body {
   height: 100%;
   overflow: hidden;
   overscroll-behavior: none;
-  background: #0f1012;
+  background-color: #14161a;
   font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
   color: #f4f4f5;
   touch-action: none;
 }
 
+/* 全屏无缝战术网格背景：无论 16:9 / 21:9 / 4:3 / 竖屏都不再出现生硬纯黑边 */
 #game-container {
   position: fixed;
   inset: 0;
@@ -36,95 +37,272 @@ body {
   justify-content: center;
   overflow: hidden;
   touch-action: none;
+  background-color: #14161a;
+  background-image:
+    radial-gradient(circle at 50% 48%, rgba(56, 189, 248, 0.06) 0%, rgba(17, 18, 20, 0) 58%),
+    linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 100% 100%, 48px 48px, 48px 48px;
+  background-position: center center;
 }
 
 #game-container canvas {
   display: block;
-  max-width: 100%;
-  max-height: 100%;
+  border: none !important;
+  box-shadow: none !important;
   border-radius: 0;
-  border: 1px solid #2c2f36;
-  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.85);
+  outline: none;
 }
 
-/* 移动端 / 触控小屏贴边全屏，减少无效边框 */
-@media (max-width: 960px), (max-height: 600px), (pointer: coarse) {
-  #game-container canvas {
-    border: none;
-    box-shadow: none;
-  }
+/* 全局全屏切换按钮 */
+#fullscreen-btn {
+  position: fixed;
+  right: max(12px, env(safe-area-inset-right, 12px));
+  bottom: max(12px, env(safe-area-inset-bottom, 12px));
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 11px;
+  background: rgba(13, 14, 16, 0.84);
+  border: 1px solid #3b3f4a;
+  color: #e4e4e7;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: opacity 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }
 
-/* 竖屏提示遮罩（仅在触控窄屏竖屏时显示，可一键关闭） */
-#rotate-overlay {
+#fullscreen-btn:hover,
+#fullscreen-btn:active {
+  opacity: 1;
+  border-color: #fbbf24;
+  background: rgba(23, 25, 29, 0.96);
+}
+
+#fullscreen-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+#fullscreen-btn .fs-exit {
+  display: none;
+}
+
+body.is-fullscreen #fullscreen-btn .fs-enter {
+  display: none;
+}
+
+body.is-fullscreen #fullscreen-btn .fs-exit {
+  display: block;
+}
+
+/* 移动端 / 触控专属大按钮 HUD（默认隐藏，进入战斗场景后显示） */
+#mobile-hud {
   display: none;
   position: fixed;
   inset: 0;
-  z-index: 9999;
+  z-index: 30;
+  pointer-events: none;
+}
+
+body.is-touch.in-game #mobile-hud {
+  display: block;
+}
+
+/* 触控设备上全屏按钮移到左上/右上避免和摇杆冲突 */
+body.is-touch #fullscreen-btn {
+  top: max(10px, env(safe-area-inset-top, 10px));
+  right: max(10px, env(safe-area-inset-right, 10px));
+  bottom: auto;
+  height: 38px;
+  padding: 0 10px;
+  opacity: 0.92;
+}
+
+/* 触控设备战斗中，让大操作按钮排在全屏按钮左侧，防止遮挡 */
+#mobile-actions {
+  position: fixed;
+  top: max(10px, env(safe-area-inset-top, 10px));
+  right: calc(max(10px, env(safe-area-inset-right, 10px)) + 78px);
+  display: flex;
   align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: rgba(9, 10, 12, 0.94);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  gap: 8px;
+  pointer-events: auto;
 }
 
-@media (orientation: portrait) and (max-width: 900px) and (pointer: coarse) {
-  #rotate-overlay:not(.dismissed) {
-    display: flex;
-  }
-}
-
-.rotate-card {
-  width: min(320px, 100%);
-  padding: 28px 24px;
-  background: #14161a;
-  border: 1px solid #3b3f4a;
-  border-top: 7px solid #f59e0b;
-  text-align: center;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
-}
-
-.rotate-icon {
-  width: 56px;
-  height: 56px;
-  margin: 0 auto 14px;
-  color: #fbbf24;
-  animation: rotateHint 2.2s ease-in-out infinite;
-}
-
-@keyframes rotateHint {
-  0%, 25% { transform: rotate(0deg); }
-  55%, 80% { transform: rotate(-90deg); }
-  100% { transform: rotate(0deg); }
-}
-
-.rotate-title {
-  font-size: 18px;
-  font-weight: 700;
-  color: #f4f4f5;
-  margin-bottom: 8px;
-}
-
-.rotate-desc {
-  font-size: 13px;
-  line-height: 1.5;
-  color: #a1a1aa;
-  margin-bottom: 18px;
-}
-
-#rotate-dismiss {
-  width: 100%;
-  padding: 10px 16px;
-  background: #22252c;
+.mb-btn {
+  min-width: 52px;
+  height: 38px;
+  padding: 0 11px;
+  background: rgba(13, 14, 16, 0.88);
   border: 1px solid #4b505c;
   color: #f4f4f5;
   font-family: inherit;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
+  letter-spacing: 0.5px;
   cursor: pointer;
+  touch-action: manipulation;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }
 
-#rotate-dismiss:active {
-  background: #2f333d;
+.mb-btn:active {
+  transform: scale(0.95);
+  background: rgba(34, 37, 44, 0.96);
+  border-color: #ffffff;
+}
+
+.mb-btn.mb-accent {
+  border-color: #f59e0b;
+  color: #fde047;
+}
+
+.mb-btn.mb-info {
+  border-color: #38bdf8;
+  color: #bae6fd;
+}
+
+.mb-btn.is-muted {
+  color: #71717a;
+  border-color: #2d3038;
+}
+
+/* 常驻左下角虚拟摇杆（仅战斗中 mode=playing 显示，弹窗时自动隐藏以免挡住卡片） */
+#mobile-joystick {
+  position: fixed;
+  left: max(22px, env(safe-area-inset-left, 22px));
+  bottom: max(22px, env(safe-area-inset-bottom, 22px));
+  width: 122px;
+  height: 122px;
+  pointer-events: auto;
+  touch-action: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.14s ease;
+}
+
+body.is-touch.in-game.mode-playing #mobile-joystick {
+  opacity: 1;
+  visibility: visible;
+}
+
+.mj-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(20, 22, 26, 0.28) 0%, rgba(13, 14, 16, 0.68) 100%);
+  border: 2px solid rgba(56, 189, 248, 0.58);
+  box-shadow: inset 0 0 18px rgba(56, 189, 248, 0.16), 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+#mobile-joystick.active .mj-ring {
+  border-color: rgba(251, 191, 36, 0.9);
+  box-shadow: inset 0 0 22px rgba(251, 191, 36, 0.2), 0 8px 26px rgba(0, 0, 0, 0.55);
+}
+
+.mj-tick {
+  position: absolute;
+  background: rgba(148, 163, 184, 0.5);
+}
+
+.mj-up, .mj-down {
+  left: 50%;
+  width: 2px;
+  height: 9px;
+  transform: translateX(-50%);
+}
+.mj-up { top: 6px; }
+.mj-down { bottom: 6px; }
+
+.mj-left, .mj-right {
+  top: 50%;
+  width: 9px;
+  height: 2px;
+  transform: translateY(-50%);
+}
+.mj-left { left: 6px; }
+.mj-right { right: 6px; }
+
+.mj-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle at 35% 32%, #fde047 0%, #f59e0b 65%, #b45309 100%);
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+  will-change: transform;
+}
+
+#mobile-hint {
+  display: none;
+  position: fixed;
+  left: max(22px, env(safe-area-inset-left, 22px));
+  bottom: calc(max(22px, env(safe-area-inset-bottom, 22px)) + 132px);
+  font-size: 12px;
+  font-weight: 700;
+  color: rgba(212, 212, 216, 0.72);
+  letter-spacing: 0.5px;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.8);
+}
+
+/* 竖屏手机专属排版：画面居中靠上，摇杆与大按钮舒展铺在下方空白战术区 */
+@media (orientation: portrait) {
+  body.is-touch.in-game #game-container {
+    align-items: center;
+    padding-bottom: 160px;
+  }
+
+  body.is-touch.in-game.mode-playing #mobile-hint {
+    display: block;
+  }
+
+  body.is-touch.in-game #mobile-joystick {
+    width: 136px;
+    height: 136px;
+    left: max(24px, env(safe-area-inset-left, 24px));
+    bottom: max(26px, env(safe-area-inset-bottom, 26px));
+  }
+
+  body.is-touch.in-game #mobile-actions {
+    top: auto;
+    right: max(20px, env(safe-area-inset-right, 20px));
+    bottom: max(36px, env(safe-area-inset-bottom, 36px));
+    display: grid;
+    grid-template-columns: repeat(2, 74px);
+    gap: 10px;
+  }
+
+  body.is-touch.in-game .mb-btn {
+    width: 74px;
+    height: 48px;
+    font-size: 14px;
+  }
+}
+
+/* 横屏矮屏手机：按钮紧凑不挡视野，摇杆贴左下 */
+@media (orientation: landscape) and (max-height: 520px) {
+  body.is-touch.in-game #mobile-joystick {
+    width: 108px;
+    height: 108px;
+    left: max(18px, env(safe-area-inset-left, 18px));
+    bottom: max(14px, env(safe-area-inset-bottom, 14px));
+  }
+
+  .mj-knob {
+    width: 42px;
+    height: 42px;
+  }
 }

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
-  <meta name="theme-color" content="#0e141e" />
+  <meta name="theme-color" content="#14161a" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -13,19 +13,38 @@
 </head>
 <body>
   <div id="game-container"></div>
-  <div id="rotate-overlay" role="dialog" aria-label="横屏体验更佳">
-    <div class="rotate-card">
-      <svg class="rotate-icon" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <rect x="20" y="10" width="24" height="44" rx="4" />
-        <circle cx="32" cy="48" r="1.5" fill="currentColor" stroke="none" />
-        <path d="M10 34a22 22 0 0 1 6-16" />
-        <path d="M12 18h4v4" />
-      </svg>
-      <div class="rotate-title">建议横屏游玩</div>
-      <div class="rotate-desc">旋转设备获得完整 16:9 视野与更顺手的摇杆操作</div>
-      <button id="rotate-dismiss" type="button">继续竖屏游玩</button>
+
+  <!-- 全局全屏切换按钮（PC / 平板 / 手机通用） -->
+  <button id="fullscreen-btn" type="button" aria-label="切换全屏" title="切换全屏">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">
+      <path class="fs-enter" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+      <path class="fs-exit" d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />
+    </svg>
+    <span id="fullscreen-label">全屏</span>
+  </button>
+
+  <!-- 移动端 / 触控设备专属大按钮 HUD（仅在战斗场景按需显示） -->
+  <div id="mobile-hud" aria-hidden="true">
+    <div id="mobile-actions">
+      <button id="mb-train" class="mb-btn mb-info" type="button" hidden>训练</button>
+      <button id="mb-inv" class="mb-btn" type="button">背包</button>
+      <button id="mb-mute" class="mb-btn" type="button">音效</button>
+      <button id="mb-pause" class="mb-btn mb-accent" type="button">暂停</button>
     </div>
+
+    <div id="mobile-joystick" aria-label="移动摇杆">
+      <div class="mj-ring">
+        <span class="mj-tick mj-up"></span>
+        <span class="mj-tick mj-down"></span>
+        <span class="mj-tick mj-left"></span>
+        <span class="mj-tick mj-right"></span>
+      </div>
+      <div id="mj-knob" class="mj-knob"></div>
+    </div>
+
+    <div id="mobile-hint">拖动左侧摇杆移动</div>
   </div>
+
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>
