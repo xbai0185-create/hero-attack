@@ -1,6 +1,7 @@
 import * as Phaser from 'phaser';
 import type { GameOverData } from '../types/game';
 import { sound } from '../utils/audio';
+import { applyResponsiveCamera } from '../utils/device';
 import { GAME_HEIGHT, GAME_WIDTH, UI_THEME } from '../utils/constants';
 import { createIndustrialButton, drawCornerReticle, drawIndustrialPanel, loadBestWave } from '../utils/ui';
 
@@ -19,9 +20,16 @@ export class GameOverScene extends Phaser.Scene {
   }
 
   public create(): void {
+    const onResize = () => applyResponsiveCamera(this);
+    onResize();
+    this.scale.on('resize', onResize);
+    this.events.once('shutdown', () => {
+      this.scale.off('resize', onResize);
+    });
+
     const g = this.add.graphics();
     g.fillStyle(UI_THEME.bgDeep, 1);
-    g.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    g.fillRect(-3000, -3000, 7280, 6720);
 
     const accent = this.result.win ? UI_THEME.accentGreen : UI_THEME.accentOrange;
     const accentHex = this.result.win ? UI_THEME.accentGreenHex : UI_THEME.accentOrangeHex;

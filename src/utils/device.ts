@@ -2,6 +2,80 @@
  * 全设备输入、手柄与移动端专属 DOM HUD 桥接工具
  */
 
+import type * as Phaser from 'phaser';
+import { GAME_HEIGHT, GAME_WIDTH } from './constants';
+
+export interface SceneViewport {
+  zoom: number;
+  viewLeft: number;
+  viewTop: number;
+  viewRight: number;
+  viewBottom: number;
+  viewW: number;
+  viewH: number;
+}
+
+/**
+ * 根据真实屏幕宽高动态缩放主相机并居中，返回设计坐标下的完整可见矩形。
+ * 保证任意比例（21:9 / 20:9 / 16:9 / 4:3 / 竖屏）画布 100% 铺满无黑边、不裁切 UI。
+ */
+export function applyResponsiveCamera(scene: Phaser.Scene): SceneViewport {
+  const sw = Math.max(1, scene.scale.width || GAME_WIDTH);
+  const sh = Math.max(1, scene.scale.height || GAME_HEIGHT);
+  const zoom = Math.min(sw / GAME_WIDTH, sh / GAME_HEIGHT);
+  const cam = scene.cameras.main;
+  cam.setZoom(zoom);
+  cam.centerOn(GAME_WIDTH / 2, GAME_HEIGHT / 2);
+
+  const viewW = sw / zoom;
+  const viewH = sh / zoom;
+  const viewLeft = GAME_WIDTH / 2 - viewW / 2;
+  const viewTop = GAME_HEIGHT / 2 - viewH / 2;
+  return {
+    zoom,
+    viewLeft,
+    viewTop,
+    viewRight: viewLeft + viewW,
+    viewBottom: viewTop + viewH,
+    viewW,
+    viewH
+  };
+}
+
+let activeQualityScale = 1;
+let qualityHighEnabled = false;
+
+/** 计算当前设备在高画质开关下实际使用的渲染倍率（手机上限 1.5×，PC 上限 2×） */
+export function getEffectiveQualityScale(highQuality: boolean): number {
+  if (!highQuality || typeof window === 'undefined') return 1;
+  const dpr = window.devicePixelRatio || 1;
+  const cap = isTouchDevice() ? 1.5 : 2;
+  return Math.max(1, Math.min(dpr, cap));
+}
+
+/** 实时切换画布分辨率倍率（默认关闭为 1× 流畅模式） */
+export function applyQualityMode(game: Phaser.Game, highQuality: boolean): void {
+  qualityHighEnabled = highQuality;
+  const scale = getEffectiveQualityScale(highQuality);
+  activeQualityScale = scale;
+
+  const parent = document.getElementById('game-container') ?? game.canvas?.parentElement;
+  if (!parent) return;
+  const rect = parent.getBoundingClientRect();
+  const cssW = Math.max(1, rect.width || window.innerWidth || GAME_WIDTH);
+  const cssH = Math.max(1, rect.height || window.innerHeight || GAME_HEIGHT);
+
+  const targetW = Math.max(1, Math.round(cssW * scale));
+  const targetH = Math.max(1, Math.round(cssH * scale));
+  game.scale.setZoom(1 / scale);
+  game.scale.resize(targetW, targetH);
+}
+
+/** 获取当前已生效的高画质渲染状态 */
+export function isHighQualityActive(): boolean {
+  return qualityHighEnabled && activeQualityScale > 1.01;
+}
+
 export interface MoveVector {
   mx: number;
   my: number;
@@ -177,29 +251,13 @@ export function syncHudState(mode: string, muted: boolean, training: boolean): v
   }
 }
 
-/** 初始化全局全屏按钮与触控虚拟摇杆 */
-export function initMobileHud(onViewportRefresh?: () => void): void {
+/** 初始化触控设备专属大按钮 HUD 与常驻虚拟摇杆 */
+export function initMobileHud(): void {
   if (initialized || typeof document === 'undefined') return;
   initialized = true;
 
   const touch = isTouchDevice();
   document.body.classList.toggle('is-touch', touch);
-
-  // 全屏按钮
-  const fsBtn = document.getElementById('fullscreen-btn');
-  const fsLabel = document.getElementById('fullscreen-label');
-  const updateFsUI = () => {
-    const active = isFullscreenActive();
-    document.body.classList.toggle('is-fullscreen', active);
-    if (fsLabel) fsLabel.textContent = active ? '退出' : '全屏';
-    onViewportRefresh?.();
-  };
-  fsBtn?.addEventListener('click', () => {
-    void toggleFullscreen();
-  });
-  document.addEventListener('fullscreenchange', updateFsUI);
-  document.addEventListener('webkitfullscreenchange', updateFsUI);
-  updateFsUI();
 
   // 触控大按钮事件
   document.getElementById('mb-pause')?.addEventListener('click', () => hudHandlers?.onPause());

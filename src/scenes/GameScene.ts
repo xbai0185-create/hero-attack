@@ -22,11 +22,14 @@ import type {
 } from '../types/game';
 import { sound } from '../utils/audio';
 import {
+  applyQualityMode,
+  applyResponsiveCamera,
   bindHudBridge,
   isGamepadPausePressed,
   isTouchDevice,
   mobileInput,
   readGamepadMove,
+  type SceneViewport,
   syncHudState,
   unbindHudBridge
 } from '../utils/device';
@@ -171,6 +174,15 @@ export class GameScene extends Phaser.Scene {
     dy: 0
   };
   private isTouch = isTouchDevice();
+  private viewport: SceneViewport = {
+    zoom: 1,
+    viewLeft: 0,
+    viewTop: 0,
+    viewRight: GAME_WIDTH,
+    viewBottom: GAME_HEIGHT,
+    viewW: GAME_WIDTH,
+    viewH: GAME_HEIGHT
+  };
 
   private settings: GameSettings = { ...DEFAULT_SETTINGS };
   private shakeConfig = { ...SHAKE_DEFAULT };
@@ -296,6 +308,15 @@ export class GameScene extends Phaser.Scene {
     this.settings = loadGameSettings();
     this.applySettings();
 
+    const refreshViewport = () => {
+      this.viewport = applyResponsiveCamera(this);
+    };
+    refreshViewport();
+    this.scale.on('resize', refreshViewport);
+    this.events.once('shutdown', () => {
+      this.scale.off('resize', refreshViewport);
+    });
+
     this.bgG = this.add.graphics();
     this.sectorLabel = this.add.text(0, 0, 'SEC-01 // CORE', {
       fontFamily: UI_THEME.font,
@@ -374,29 +395,37 @@ export class GameScene extends Phaser.Scene {
   }
 
   private drawInfiniteBackground(viewX: number, viewY: number): void {
+    const vp = this.viewport;
+    const vl = vp.viewLeft - 6;
+    const vt = vp.viewTop - 6;
+    const vr = vp.viewRight + 6;
+    const vb = vp.viewBottom + 6;
+    const vw = vr - vl;
+    const vh = vb - vt;
+
     const g = this.bgG;
     g.clear();
     g.fillStyle(UI_THEME.bgArena, 1);
-    g.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    g.fillRect(vl, vt, vw, vh);
 
-    // 无限滚动网格（基于相机偏移取模）
+    // 无限滚动网格（真实铺满任意屏幕比例）
     const step = 80;
-    const startX = -((viewX % step) + step) % step;
-    const startY = -((viewY % step) + step) % step;
+    const firstGridX = Math.floor((viewX + vl) / step) * step - viewX;
+    const firstGridY = Math.floor((viewY + vt) / step) * step - viewY;
     g.lineStyle(1, UI_THEME.bgGrid, 0.28);
-    for (let x = startX; x <= GAME_WIDTH; x += step) {
-      g.lineBetween(x, 0, x, GAME_HEIGHT);
+    for (let x = firstGridX; x <= vr; x += step) {
+      g.lineBetween(x, vt, x, vb);
     }
-    for (let y = startY; y <= GAME_HEIGHT; y += step) {
-      g.lineBetween(0, y, GAME_WIDTH, y);
+    for (let y = firstGridY; y <= vb; y += step) {
+      g.lineBetween(vl, y, vr, y);
     }
 
-    // 低对比度确定性工业地标（按 320x320 大格世界坐标哈希，仅绘制可见区域）
+    // 低对比度确定性工业地标（按 320x320 大格世界坐标哈希，铺满真实可见区域）
     const macro = 320;
-    const minTx = Math.floor(viewX / macro);
-    const maxTx = Math.floor((viewX + GAME_WIDTH) / macro);
-    const minTy = Math.floor(viewY / macro);
-    const maxTy = Math.floor((viewY + GAME_HEIGHT) / macro);
+    const minTx = Math.floor((viewX + vl) / macro);
+    const maxTx = Math.floor((viewX + vr) / macro);
+    const minTy = Math.floor((viewY + vt) / macro);
+    const maxTy = Math.floor((viewY + vb) / macro);
     for (let ty = minTy; ty <= maxTy; ty++) {
       for (let tx = minTx; tx <= maxTx; tx++) {
         if (Math.abs(tx) <= 1 && Math.abs(ty) <= 1) {
@@ -500,7 +529,7 @@ export class GameScene extends Phaser.Scene {
     // 安全区中心停机坪 / 反应堆底座地标（世界坐标 0,0）
     const centerX = -viewX;
     const centerY = -viewY;
-    if (centerX > -320 && centerX < GAME_WIDTH + 320 && centerY > -320 && centerY < GAME_HEIGHT + 320) {
+    if (centerX > vl - 320 && centerX < vr + 320 && centerY > vt - 320 && centerY < vb + 320) {
       g.fillStyle(0x0b0d10, 0.55);
       g.fillCircle(centerX, centerY, 210);
       g.lineStyle(3, 0x646b7d, 0.55);
@@ -538,48 +567,48 @@ export class GameScene extends Phaser.Scene {
     const bx2 = WORLD_SAFE_HALF_W - viewX;
     const by2 = WORLD_SAFE_HALF_H - viewY;
 
-    // 推荐作战区外侧压暗警示 tint
-    if (bx1 > 0) {
+    // 推荐作战区外侧压暗警示 tint（按真实全屏视口铺满）
+    if (bx1 > vl) {
       g.fillStyle(0x3b120c, 0.38);
-      g.fillRect(0, 0, Math.min(bx1, GAME_WIDTH), GAME_HEIGHT);
+      g.fillRect(vl, vt, Math.min(bx1, vr) - vl, vh);
     }
-    if (bx2 < GAME_WIDTH) {
-      const sx = Math.max(0, bx2);
+    if (bx2 < vr) {
+      const sx = Math.max(vl, bx2);
       g.fillStyle(0x3b120c, 0.38);
-      g.fillRect(sx, 0, GAME_WIDTH - sx, GAME_HEIGHT);
+      g.fillRect(sx, vt, vr - sx, vh);
     }
-    if (by1 > 0) {
-      const sx = Math.max(0, bx1);
-      const ex = Math.min(GAME_WIDTH, bx2);
+    if (by1 > vt) {
+      const sx = Math.max(vl, bx1);
+      const ex = Math.min(vr, bx2);
       if (ex > sx) {
         g.fillStyle(0x3b120c, 0.38);
-        g.fillRect(sx, 0, ex - sx, Math.min(by1, GAME_HEIGHT));
+        g.fillRect(sx, vt, ex - sx, Math.min(by1, vb) - vt);
       }
     }
-    if (by2 < GAME_HEIGHT) {
-      const sx = Math.max(0, bx1);
-      const ex = Math.min(GAME_WIDTH, bx2);
-      const sy = Math.max(0, by2);
+    if (by2 < vb) {
+      const sx = Math.max(vl, bx1);
+      const ex = Math.min(vr, bx2);
+      const sy = Math.max(vt, by2);
       if (ex > sx) {
         g.fillStyle(0x3b120c, 0.38);
-        g.fillRect(sx, sy, ex - sx, GAME_HEIGHT - sy);
+        g.fillRect(sx, sy, ex - sx, vb - sy);
       }
     }
 
     const dash = 18;
     const gap = 14;
     const drawDashedH = (y: number) => {
-      if (y < -4 || y > GAME_HEIGHT + 4) return;
-      const sx = Math.max(bx1, 0);
-      const ex = Math.min(bx2, GAME_WIDTH);
+      if (y < vt - 4 || y > vb + 4) return;
+      const sx = Math.max(bx1, vl);
+      const ex = Math.min(bx2, vr);
       for (let x = sx; x < ex; x += dash + gap) {
         g.lineBetween(x, y, Math.min(ex, x + dash), y);
       }
     };
     const drawDashedV = (x: number) => {
-      if (x < -4 || x > GAME_WIDTH + 4) return;
-      const sy = Math.max(by1, 0);
-      const ey = Math.min(by2, GAME_HEIGHT);
+      if (x < vl - 4 || x > vr + 4) return;
+      const sy = Math.max(by1, vt);
+      const ey = Math.min(by2, vb);
       for (let y = sy; y < ey; y += dash + gap) {
         g.lineBetween(x, y, x, Math.min(ey, y + dash));
       }
@@ -2200,18 +2229,18 @@ export class GameScene extends Phaser.Scene {
     this.returnMode = returnTo;
     this.mode = 'settings';
     this.clearModal();
-    this.addModalPanel(330, 126, 620, 468, UI_THEME.accentOrange, 52);
+    this.addModalPanel(330, 92, 620, 536, UI_THEME.accentOrange, 52);
 
-    const title = this.add.text(360, 152, '系统设置', {
+    const title = this.add.text(360, 118, '系统设置', {
       fontFamily: UI_THEME.font, fontSize: '20px', fontStyle: 'bold', color: UI_THEME.accentOrangeHex
     }).setOrigin(0, 0.5).setDepth(42);
     this.modalObjects.push(title);
 
-    const muteLabel = this.add.text(370, 230, '全局音效', {
+    const muteLabel = this.add.text(370, 196, '全局音效', {
       fontFamily: UI_THEME.font, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.textPrimary
     }).setOrigin(0, 0.5).setDepth(42);
     const muteBtn = createIndustrialButton(
-      this, 810, 230, 160, 40,
+      this, 810, 196, 160, 40,
       this.settings.muted ? '已静音' : '已开启',
       this.settings.muted ? 'ghost' : 'info',
       () => {
@@ -2225,19 +2254,19 @@ export class GameScene extends Phaser.Scene {
       { fontSize: 15, selected: !this.settings.muted, depth: 43 }
     );
 
-    const volLabel = this.add.text(370, 302, `主音量  ${Math.round(this.settings.volume * 100)}%`, {
+    const volLabel = this.add.text(370, 266, `主音量  ${Math.round(this.settings.volume * 100)}%`, {
       fontFamily: UI_THEME.font, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.accentCyanHex
     }).setOrigin(0, 0.5).setDepth(42);
     const barG = this.add.graphics().setDepth(41);
-    drawIndustrialGauge(barG, 550, 294, 220, 16, this.settings.volume, UI_THEME.accentCyan);
-    const volMinus = createIndustrialButton(this, 810, 302, 54, 34, '-10', 'secondary', () => {
+    drawIndustrialGauge(barG, 550, 258, 220, 16, this.settings.volume, UI_THEME.accentCyan);
+    const volMinus = createIndustrialButton(this, 810, 266, 54, 34, '-10', 'secondary', () => {
       this.settings.volume = Math.max(0, Math.round((this.settings.volume - 0.1) * 10) / 10);
       this.applySettings();
       saveGameSettings(this.settings);
       sound.unlock(); sound.pickup();
       this.openSettings(returnTo);
     }, { fontSize: 13, depth: 43 });
-    const volPlus = createIndustrialButton(this, 874, 302, 54, 34, '+10', 'secondary', () => {
+    const volPlus = createIndustrialButton(this, 874, 266, 54, 34, '+10', 'secondary', () => {
       this.settings.volume = Math.min(1, Math.round((this.settings.volume + 0.1) * 10) / 10);
       this.applySettings();
       saveGameSettings(this.settings);
@@ -2245,27 +2274,47 @@ export class GameScene extends Phaser.Scene {
       this.openSettings(returnTo);
     }, { fontSize: 13, depth: 43 });
 
-    const shLabel = this.add.text(370, 374, `震动倍率  ${Math.round(this.settings.shakeScale * 100)}%`, {
+    const shLabel = this.add.text(370, 336, `震动倍率  ${Math.round(this.settings.shakeScale * 100)}%`, {
       fontFamily: UI_THEME.font, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.accentOrangeHex
     }).setOrigin(0, 0.5).setDepth(42);
     const shBarG = this.add.graphics().setDepth(41);
-    drawIndustrialGauge(shBarG, 550, 366, 220, 16, this.settings.shakeScale / 2, UI_THEME.accentOrange);
-    const shMinus = createIndustrialButton(this, 810, 374, 54, 34, '-25', 'secondary', () => {
+    drawIndustrialGauge(shBarG, 550, 328, 220, 16, this.settings.shakeScale / 2, UI_THEME.accentOrange);
+    const shMinus = createIndustrialButton(this, 810, 336, 54, 34, '-25', 'secondary', () => {
       this.settings.shakeScale = Math.max(0, Math.round((this.settings.shakeScale - 0.25) * 100) / 100);
       this.applySettings();
       saveGameSettings(this.settings);
       this.openSettings(returnTo);
     }, { fontSize: 13, depth: 43 });
-    const shPlus = createIndustrialButton(this, 874, 374, 54, 34, '+25', 'secondary', () => {
+    const shPlus = createIndustrialButton(this, 874, 336, 54, 34, '+25', 'secondary', () => {
       this.settings.shakeScale = Math.min(2, Math.round((this.settings.shakeScale + 0.25) * 100) / 100);
       this.applySettings();
       saveGameSettings(this.settings);
       this.openSettings(returnTo);
     }, { fontSize: 13, depth: 43 });
 
+    const hqLabel = this.add.text(370, 406, '高画质模式', {
+      fontFamily: UI_THEME.font, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.textPrimary
+    }).setOrigin(0, 0.5).setDepth(42);
+    const hqHint = this.add.text(550, 406, '手机上限 1.5× / PC 上限 2×', {
+      fontFamily: UI_THEME.font, fontSize: '12px', color: UI_THEME.textMuted
+    }).setOrigin(0, 0.5).setDepth(42);
+    const hqBtn = createIndustrialButton(
+      this, 810, 406, 160, 40,
+      this.settings.highQuality ? '已开启' : '已关闭',
+      this.settings.highQuality ? 'info' : 'ghost',
+      () => {
+        this.settings.highQuality = !this.settings.highQuality;
+        saveGameSettings(this.settings);
+        applyQualityMode(this.game, this.settings.highQuality);
+        sound.unlock(); sound.pickup();
+        this.openSettings(returnTo);
+      },
+      { fontSize: 15, selected: this.settings.highQuality, depth: 43 }
+    );
+
     const bestWave = loadBestWave();
     const recLabel = this.add.text(
-      370, 446,
+      370, 476,
       bestWave > 0 ? `最高波次  W${bestWave}` : '最高波次  暂无记录',
       {
         fontFamily: UI_THEME.font,
@@ -2275,7 +2324,7 @@ export class GameScene extends Phaser.Scene {
       }
     ).setOrigin(0, 0.5).setDepth(42);
     const recBtn = createIndustrialButton(
-      this, 810, 446, 160, 40,
+      this, 810, 476, 160, 40,
       bestWave <= 0 ? '暂无记录' : (this.confirmResetRecord ? '确认清空？' : '重置纪录'),
       bestWave <= 0 ? 'ghost' : (this.confirmResetRecord ? 'danger' : 'secondary'),
       () => {
@@ -2295,16 +2344,17 @@ export class GameScene extends Phaser.Scene {
       { fontSize: 15, depth: 43 }
     );
 
-    const resetBtn = createIndustrialButton(this, 520, 528, 180, 44, '恢复默认', 'ghost', () => {
+    const resetBtn = createIndustrialButton(this, 520, 566, 180, 44, '恢复默认', 'ghost', () => {
       this.settings = { ...DEFAULT_SETTINGS };
       this.applySettings();
       saveGameSettings(this.settings);
+      applyQualityMode(this.game, this.settings.highQuality);
       this.confirmResetRecord = false;
       this.muteBtn.setLabel(this.settings.muted ? '静音' : '音效');
       this.openSettings(returnTo);
     }, { fontSize: 15, depth: 43 });
 
-    const doneBtn = createIndustrialButton(this, 760, 528, 180, 44, '返回', 'primary', () => {
+    const doneBtn = createIndustrialButton(this, 760, 566, 180, 44, '返回', 'primary', () => {
       this.confirmResetRecord = false;
       this.closeSettings();
     }, { fontSize: 15, depth: 43 });
@@ -2313,6 +2363,7 @@ export class GameScene extends Phaser.Scene {
       muteLabel, muteBtn.container,
       volLabel, barG, volMinus.container, volPlus.container,
       shLabel, shBarG, shMinus.container, shPlus.container,
+      hqLabel, hqHint, hqBtn.container,
       recLabel, recBtn.container,
       resetBtn.container, doneBtn.container
     );

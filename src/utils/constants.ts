@@ -85,7 +85,8 @@ export const BEST_WAVE_KEY = 'hero_attack_v2_best_wave';
 export const DEFAULT_SETTINGS: GameSettings = {
   muted: false,
   volume: 0.9,
-  shakeScale: 1.0
+  shakeScale: 1.0,
+  highQuality: false
 };
 
 /** 角色池（当前仅科技天才可用，数值与原版完全一致；其余为未解锁预览） */

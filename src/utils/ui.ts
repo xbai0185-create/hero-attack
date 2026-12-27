@@ -407,7 +407,8 @@ export function loadGameSettings(): GameSettings {
     return {
       muted: typeof parsed.muted === 'boolean' ? parsed.muted : DEFAULT_SETTINGS.muted,
       volume: typeof parsed.volume === 'number' ? clamp(parsed.volume, 0, 1) : DEFAULT_SETTINGS.volume,
-      shakeScale: typeof parsed.shakeScale === 'number' ? clamp(parsed.shakeScale, 0, 2) : DEFAULT_SETTINGS.shakeScale
+      shakeScale: typeof parsed.shakeScale === 'number' ? clamp(parsed.shakeScale, 0, 2) : DEFAULT_SETTINGS.shakeScale,
+      highQuality: typeof parsed.highQuality === 'boolean' ? parsed.highQuality : DEFAULT_SETTINGS.highQuality
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

@@ -3,43 +3,51 @@ import { BootScene } from './scenes/BootScene';
 import { GameOverScene } from './scenes/GameOverScene';
 import { GameScene } from './scenes/GameScene';
 import { MenuScene } from './scenes/MenuScene';
-import { GAME_HEIGHT, GAME_WIDTH } from './utils/constants';
-import { initMobileHud } from './utils/device';
+import { applyQualityMode, initMobileHud } from './utils/device';
+import { loadGameSettings } from './utils/ui';
 
 /**
- * 引擎初始化与全局配置（Phaser 4 + 全屏幕比例自适应 + 触控大按钮 HUD）
+ * 引擎初始化与全局配置（Phaser 4.3 · 真全屏 RESIZE + 可选高画质模式）
  */
 const config: Phaser.Types.Core.GameConfig = {
   type: Phaser.AUTO,
   parent: 'game-container',
-  width: GAME_WIDTH,
-  height: GAME_HEIGHT,
-  backgroundColor: '#14161a',
+  width: '100%',
+  height: '100%',
+  backgroundColor: '#111214',
+  render: {
+    antialias: true,
+    antialiasGL: true,
+    sdfShapes: true,
+    roundPixels: false
+  },
   input: {
     activePointers: 3
   },
   scale: {
-    mode: Phaser.Scale.FIT,
-    autoCenter: Phaser.Scale.CENTER_BOTH,
-    expandParent: true,
-    min: {
-      width: 320,
-      height: 180
-    }
+    mode: Phaser.Scale.RESIZE,
+    autoCenter: Phaser.Scale.NO_CENTER,
+    expandParent: true
   },
   scene: [BootScene, MenuScene, GameScene, GameOverScene]
 };
 
 const game = new Phaser.Game(config);
 
-// 监听移动端地址栏显隐与横竖屏切换，及时刷新画布尺寸
+// 监听移动端地址栏显隐、横竖屏切换与窗口缩放，按当前画质设定实时刷新真全屏画布
 const refreshScale = () => {
   window.setTimeout(() => {
-    game.scale.refresh();
+    const s = loadGameSettings();
+    applyQualityMode(game, s.highQuality);
   }, 60);
 };
+game.events.once('ready', () => {
+  const s = loadGameSettings();
+  applyQualityMode(game, s.highQuality);
+});
 window.addEventListener('orientationchange', refreshScale);
+window.addEventListener('resize', refreshScale);
 window.visualViewport?.addEventListener('resize', refreshScale);
 
-// 初始化全屏切换与触控设备专属大按钮 HUD
-initMobileHud(refreshScale);
+// 初始化触控设备专属大按钮 HUD
+initMobileHud();

@@ -52,6 +52,7 @@ export interface GameSettings {
   muted: boolean;
   volume: number; // 0..1
   shakeScale: number; // 0..2 multiplier on top of SHAKE_DEFAULT
+  highQuality: boolean; // 默认 false：关闭时 1× 流畅，开启时按设备上限提升分辨率
 }
 
 export interface ItemDetailPayload {
