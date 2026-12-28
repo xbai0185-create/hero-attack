@@ -70,7 +70,7 @@ export interface GameSettings {
 }
 
 export interface ItemDetailPayload {
-  kind: 'weapon' | 'item';
+  kind: 'weapon' | 'item' | 'module';
   iconId: string;
   name: string;
   tier: WeaponTier;
@@ -79,6 +79,9 @@ export interface ItemDetailPayload {
   desc: string;
   accentColor: number;
   price?: number;
+  badgeLabel?: string;
+  badgeColorHex?: string;
+  extraText?: string;
 }
 
 export interface PlayerStats {

@@ -246,20 +246,37 @@ export function getModuleShopPrice(moduleId: ModuleId, wave: number): number {
   return Math.floor(base * (1 + Math.max(0, wave - 1) * 0.06));
 }
 
-export function getRandomModuleId(wave: number): ModuleId {
-  const pool: Array<[ModuleId, number]> = MODULE_IDS.map(id => {
-    const r = MODULE_DEFS[id].rarity;
-    if (r === 'uncommon') return [id, wave <= 3 ? 34 : 20];
-    if (r === 'rare') return [id, 24];
-    return [id, wave <= 2 ? 8 : wave <= 6 ? 16 : 22];
-  });
-  const total = pool.reduce((s, [, w]) => s + w, 0);
-  let roll = Math.random() * total;
-  for (const [id, w] of pool) {
-    roll -= w;
-    if (roll <= 0) return id;
+export function getRandomModuleId(wave: number, luck = 0): ModuleId {
+  // 波次稀有度几率表 [rarity, weight]，每组合计 100（开局 W1-W3 不掉落史诗模块）
+  let table: Array<[ModuleDef['rarity'], number]>;
+  if (wave <= 3) table = [['uncommon', 80], ['rare', 20]];
+  else if (wave <= 6) table = [['uncommon', 45], ['rare', 45], ['epic', 10]];
+  else if (wave <= 10) table = [['uncommon', 25], ['rare', 50], ['epic', 25]];
+  else if (wave <= 15) table = [['uncommon', 15], ['rare', 45], ['epic', 40]];
+  else table = [['uncommon', 10], ['rare', 40], ['epic', 50]];
+
+  const roll = Math.random() * 100;
+  let acc = 0;
+  let pickedRarity: ModuleDef['rarity'] = table[0][0];
+  let pickedIdx = 0;
+  for (let i = 0; i < table.length; i++) {
+    acc += table[i][1];
+    if (roll < acc) {
+      pickedRarity = table[i][0];
+      pickedIdx = i;
+      break;
+    }
   }
-  return 'mod_hunter';
+
+  // 幸运值小幅升阶微调（最多升 1 档，且不超过当前波次开放的最高稀有度）
+  const luckChance = Math.min(35, Math.max(0, luck) * 0.4);
+  if (pickedIdx < table.length - 1 && Math.random() * 100 < luckChance) {
+    pickedRarity = table[pickedIdx + 1][0];
+  }
+
+  const candidates = MODULE_IDS.filter(id => MODULE_DEFS[id].rarity === pickedRarity);
+  if (candidates.length === 0) return 'mod_cryo';
+  return candidates[Math.floor(Math.random() * candidates.length)];
 }
 
 export function hasModule(weapon: EquippedWeapon | undefined, moduleId: ModuleId): boolean {

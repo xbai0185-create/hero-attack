@@ -350,8 +350,41 @@ export class WeaponSystem {
       g.fillCircle(l.x2, l.y2, 5.5 * alpha);
     }
 
-    // 玩家子弹
+    // 玩家子弹（追踪微导弹绘制为真实带尾焰的锥形导弹实体）
+    const nowT = performance.now() * 0.001;
     for (const b of this.bullets) {
+      if (b.defId === 'missile') {
+        const ang = Math.atan2(b.vy, b.vx);
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        const nx = -sa;
+        const ny = ca;
+        const sc = b.isCluster ? 0.78 : (b.isOverloaded ? 1.22 : 1);
+        const flicker = 0.85 + Math.sin(nowT * 45 + b.x * 0.1) * 0.25;
+        const mpt = (fwd: number, side = 0): [number, number] => [
+          b.x + ca * (fwd * sc) + nx * (side * sc),
+          b.y + sa * (fwd * sc) + ny * (side * sc)
+        ];
+        // 尾焰（外层橙光 + 内层亮黄）
+        g.fillStyle(b.isOverloaded ? 0xc084fc : 0xf97316, 0.75);
+        g.fillTriangle(...mpt(-5, -3.2), ...mpt(-5, 3.2), ...mpt(-16 * flicker, 0));
+        g.fillStyle(0xfef08a, 0.92);
+        g.fillTriangle(...mpt(-5, -1.6), ...mpt(-5, 1.6), ...mpt(-10.5 * flicker, 0));
+        // 尾翼
+        g.fillStyle(0x475569, 1);
+        g.fillTriangle(...mpt(-5.5, -2.5), ...mpt(-2, -2.5), ...mpt(-6.5, -5.2));
+        g.fillTriangle(...mpt(-5.5, 2.5), ...mpt(-2, 2.5), ...mpt(-6.5, 5.2));
+        // 白色弹体
+        g.fillStyle(0xf8fafc, 1);
+        g.fillTriangle(...mpt(10, 0), ...mpt(-5.5, -3.8), ...mpt(-5.5, 3.8));
+        // 彩色导引头鼻锥
+        g.fillStyle(b.isOverloaded ? 0xc084fc : b.color, 1);
+        g.fillTriangle(...mpt(10, 0), ...mpt(3.5, -2.4), ...mpt(3.5, 2.4));
+        // 导引头高光点
+        g.fillStyle(0xffffff, 0.95);
+        g.fillCircle(...mpt(8.2, 0), 1.3 * sc);
+        continue;
+      }
       g.fillStyle(b.color, 0.25);
       g.fillCircle(b.x, b.y, b.r * 1.7);
       g.fillStyle(b.color, 1);
@@ -370,7 +403,7 @@ export class WeaponSystem {
 }
 
 /**
- * 统一绘制 10 把武器的独特矢量造型（局内战斗与商店/背包卡片共用，确保图标完全一致）
+ * 统一绘制 11 把武器的高辨识度矢量造型（造型与实际机制强关联，局内战斗与商店/背包卡片共用）
  */
 export function drawWeaponShape(
   g: Phaser.GameObjects.Graphics,
@@ -390,194 +423,530 @@ export function drawWeaponShape(
   const py = cos;
   const s = (v: number): number => v * scale;
   const lw = (v: number): number => Math.max(1.2, v * scale);
+  const pt = (fwd: number, side = 0): [number, number] => [
+    wx + cos * s(fwd) + px * s(side),
+    wy + sin * s(fwd) + py * s(side)
+  ];
 
   switch (defId) {
     case 'drone': {
-      // 独立菱形飞行无人机 + 双侧旋翼 + 底部蓝光推进
+      // 浮游无人机：后掠隐身三角机身 + 双侧涵道旋翼 + 前置索敌光学眼（体现自动追击残血）
       const bob = animT > 0 ? Math.sin(animT * 7 + wx * 0.05) * s(2) : 0;
       const dy = wy + bob;
-      g.fillStyle(0x38bdf8, 0.22);
-      g.fillCircle(wx, dy + s(4), s(13));
-      g.fillStyle(0x0f172a, 0.92);
-      g.lineStyle(lw(2.5), tierColor, 1);
+      const dpt = (fwd: number, side = 0): [number, number] => [
+        wx + cos * s(fwd) + px * s(side),
+        dy + sin * s(fwd) + py * s(side)
+      ];
+      // 底部悬浮蓝光
+      g.fillStyle(0x38bdf8, 0.2);
+      g.fillCircle(wx, dy + s(3), s(14));
+      // 尾翼喷射微光
+      const [tlx, tly] = dpt(-13, 0);
+      g.fillStyle(0x38bdf8, 0.55);
+      g.fillTriangle(
+        ...dpt(-9, -3.5),
+        ...dpt(-9, 3.5),
+        tlx + cos * -s(3),
+        tly + sin * -s(3)
+      );
+      // 旋翼连接臂
+      g.lineStyle(lw(2.6), 0x475569, 1);
+      g.lineBetween(...dpt(-1, -13), ...dpt(-1, 13));
+      // 双侧涵道旋翼环 + 旋转桨叶
+      for (const side of [-13.5, 13.5]) {
+        const [rx, ry] = dpt(-1, side);
+        g.fillStyle(0x0f172a, 0.92);
+        g.fillCircle(rx, ry, s(5.2));
+        g.lineStyle(lw(1.8), 0x38bdf8, 0.9);
+        g.strokeCircle(rx, ry, s(5.2));
+        const spin = animT > 0 ? animT * 20 : 0.6;
+        g.lineStyle(lw(1.3), 0xe0f2fe, 0.9);
+        g.lineBetween(
+          rx - Math.cos(spin) * s(3.8),
+          ry - Math.sin(spin) * s(3.8),
+          rx + Math.cos(spin) * s(3.8),
+          ry + Math.sin(spin) * s(3.8)
+        );
+      }
+      // 主机身（锐利三角翼）
+      g.fillStyle(0x0f172a, 0.96);
+      g.lineStyle(lw(2.2), tierColor, 1);
       g.beginPath();
-      g.moveTo(wx + cos * s(14), dy + sin * s(14));
-      g.lineTo(wx + px * s(11), dy + py * s(11));
-      g.lineTo(wx - cos * s(10), dy - sin * s(10));
-      g.lineTo(wx - px * s(11), dy - py * s(11));
+      g.moveTo(...dpt(15, 0));
+      g.lineTo(...dpt(2, 9));
+      g.lineTo(...dpt(-9, 10.5));
+      g.lineTo(...dpt(-6, 0));
+      g.lineTo(...dpt(-9, -10.5));
+      g.lineTo(...dpt(2, -9));
       g.closePath();
       g.fillPath();
       g.strokePath();
-      g.lineStyle(lw(2), 0x94a3b8, 0.95);
-      g.strokeCircle(wx + px * s(13), dy + py * s(13), s(4.5));
-      g.strokeCircle(wx - px * s(13), dy - py * s(13), s(4.5));
-      g.fillStyle(0x38bdf8, 1);
-      g.fillCircle(wx + cos * s(3), dy + sin * s(3), s(4));
+      // 机身装甲高光线
+      g.lineStyle(lw(1.2), 0x94a3b8, 0.6);
+      g.lineBetween(...dpt(9, 0), ...dpt(-5, 0));
+      // 前置锁定光学眼（红/蓝双层；开火瞬间锁定闪烁）
+      const [ex, ey] = dpt(6.5, 0);
+      g.fillStyle(kick > 0.25 ? 0xf87171 : 0x38bdf8, 1);
+      g.fillCircle(ex, ey, s(3.6 + kick * 1.2));
       g.fillStyle(0xffffff, 1);
-      g.fillCircle(wx + cos * s(4), dy + sin * s(4), s(1.8));
+      g.fillCircle(ex + cos * s(0.8), ey + sin * s(0.8), s(1.6 + kick * 0.6));
+      if (kick > 0.05) {
+        g.lineStyle(lw(2.2), 0x38bdf8, Math.min(1, kick));
+        g.lineBetween(...dpt(14, 0), ...dpt(24 + kick * 6, 0));
+      }
       break;
     }
     case 'arc': {
-      // 电弧法杖：细长深灰杖身 + 尖锐 Y 字分叉避雷叉 + 跳动黄电球
-      g.lineStyle(lw(4), 0x334155, 1);
-      g.lineBetween(wx - cos * s(16), wy - sin * s(16), wx + cos * s(10), wy + sin * s(10));
-      g.lineStyle(lw(2.5), tierColor, 1);
-      g.lineBetween(wx + cos * s(9), wy + sin * s(9), wx + cos * s(20) + px * s(7), wy + sin * s(20) + py * s(7));
-      g.lineBetween(wx + cos * s(9), wy + sin * s(9), wx + cos * s(20) - px * s(7), wy + sin * s(20) - py * s(7));
-      const orbX = wx + cos * s(18);
-      const orbY = wy + sin * s(18);
-      const pulse = animT > 0 ? Math.sin(animT * 18) * s(1.5) : 0;
-      g.fillStyle(0xfacc15, 0.35);
-      g.fillCircle(orbX, orbY, s(8) + pulse);
+      // 电弧法杖：握把护环石墨杖身 + 音叉双爪避雷叉 + 跳跃闪电弧与脉冲电球（体现链式闪电感电）
+      const pulse = animT > 0 ? Math.sin(animT * 18) * s(1.4) : 0;
+      // 杖身
+      g.lineStyle(lw(4.4), 0x334155, 1);
+      g.lineBetween(...pt(-17, 0), ...pt(8, 0));
+      // 尾端配重尖锥
+      g.fillStyle(0x64748b, 1);
+      g.fillTriangle(...pt(-20, 0), ...pt(-14, -3), ...pt(-14, 3));
+      // 金色握把与导流环
+      g.lineStyle(lw(2.8), 0xfacc15, 0.95);
+      for (const off of [-9, -3, 6]) {
+        g.lineBetween(...pt(off, -3.8), ...pt(off, 3.8));
+      }
+      // Y 字音叉放电爪（双折角）
+      g.lineStyle(lw(2.6), tierColor, 1);
+      g.beginPath();
+      g.moveTo(...pt(7, 0));
+      g.lineTo(...pt(12, 6.5));
+      g.lineTo(...pt(21, 5.5));
+      g.strokePath();
+      g.beginPath();
+      g.moveTo(...pt(7, 0));
+      g.lineTo(...pt(12, -6.5));
+      g.lineTo(...pt(21, -5.5));
+      g.strokePath();
+      // 音叉爪尖小电弧
+      g.lineStyle(lw(1.5), 0xfef08a, 0.95);
+      g.beginPath();
+      g.moveTo(...pt(20.5, -5.2));
+      g.lineTo(...pt(17.5, -1.2));
+      g.lineTo(...pt(20.5, 1.5));
+      g.lineTo(...pt(20.5, 5.2));
+      g.strokePath();
+      // 中心悬空黄电球（放电瞬间扩大闪烁）
+      const [ox, oy] = pt(16.5, 0);
+      g.fillStyle(0xfacc15, Math.min(0.85, 0.32 + kick * 0.45));
+      g.fillCircle(ox, oy, s(7.5 + kick * 5) + pulse);
       g.fillStyle(0xfef08a, 1);
-      g.fillCircle(orbX, orbY, s(4));
+      g.fillCircle(ox, oy, s(3.8 + kick * 1.8));
+      g.fillStyle(0xffffff, 1);
+      g.fillCircle(ox, oy, s(1.6 + kick * 1.2));
+      if (kick > 0.08) {
+        g.lineStyle(lw(1.8), 0xffffff, Math.min(1, kick));
+        g.lineBetween(...pt(21, -5.5), ...pt(28, -9));
+        g.lineBetween(...pt(21, 5.5), ...pt(28, 9));
+        g.lineBetween(...pt(20, 0), ...pt(29, (Math.sin(animT * 60) > 0 ? 3 : -3)));
+      }
       break;
     }
     case 'tesla_coil': {
-      // 雷暴法杖：粗柄深蓝重法杖 + 铜色三环特斯拉线圈 + 大透明玻璃球
-      g.lineStyle(lw(6.5), 0x1e293b, 1);
-      g.lineBetween(wx - cos * s(17), wy - sin * s(17), wx + cos * s(9), wy + sin * s(9));
-      g.lineStyle(lw(2.5), 0xf59e0b, 1);
-      for (const off of [-1, 3, 7]) {
-        const cx = wx + cos * s(off);
-        const cy = wy + sin * s(off);
-        g.lineBetween(cx - px * s(6.5), cy - py * s(6.5), cx + px * s(6.5), cy + py * s(6.5));
+      // 雷暴法杖：重型粗柄 + 三层铜质特斯拉线圈与散热翼 + 巨型玻璃雷暴球（体现大范围雷暴）
+      const pulse = animT > 0 ? Math.sin(animT * 12) * s(1.2) : 0;
+      // 粗柄钢杆
+      g.lineStyle(lw(6.2), 0x1e293b, 1);
+      g.lineBetween(...pt(-18, 0), ...pt(8, 0));
+      // 底部厚重底座
+      g.fillStyle(0x475569, 1);
+      g.fillCircle(...pt(-17, 0), s(4.2));
+      // 三层铜色特斯拉感应线圈 + 两侧高压翼片
+      g.lineStyle(lw(2.6), kick > 0.2 ? 0xfef08a : 0xf59e0b, 1);
+      for (const [off, w] of [[-4, 6.2], [0.5, 7.6], [5, 8.8]] as const) {
+        g.lineBetween(...pt(off, -w), ...pt(off, w));
       }
-      const ox = wx + cos * s(16);
-      const oy = wy + sin * s(16);
-      g.fillStyle(0x38bdf8, 0.32);
-      g.lineStyle(lw(2.5), tierColor, 1);
-      g.fillCircle(ox, oy, s(10.5));
-      g.strokeCircle(ox, oy, s(10.5));
-      g.fillStyle(0xffffff, 0.85);
-      g.fillCircle(ox + cos * s(2) - px * s(2), oy + sin * s(2) - py * s(2), s(3.2));
+      g.lineStyle(lw(1.6), 0xfde047, 0.85);
+      g.lineBetween(...pt(5, -10.5), ...pt(9, -12.5));
+      g.lineBetween(...pt(5, 10.5), ...pt(9, 12.5));
+      // 巨型玻璃雷暴穹顶球（触发雷暴时向外爆发闪电辐条）
+      const [ox, oy] = pt(16, 0);
+      g.fillStyle(0x3b82f6, Math.min(0.8, 0.25 + kick * 0.4));
+      g.fillCircle(ox, oy, s(12.2 + kick * 7) + pulse);
+      g.fillStyle(0x1d4ed8, 0.42);
+      g.lineStyle(lw(2.6), kick > 0.3 ? 0xe0f2fe : tierColor, 1);
+      g.fillCircle(ox, oy, s(10 + kick * 1.5));
+      g.strokeCircle(ox, oy, s(10 + kick * 1.5));
+      // 球内电弧叉
+      g.lineStyle(lw(1.6), 0x93c5fd, 0.95);
+      g.lineBetween(...pt(16, 0), ...pt(21, -5));
+      g.lineBetween(...pt(16, 0), ...pt(21, 5));
+      g.lineBetween(...pt(16, 0), ...pt(12, 6));
+      if (kick > 0.08) {
+        g.lineStyle(lw(2), 0xffffff, Math.min(1, kick));
+        for (let i = 0; i < 4; i++) {
+          const a = animT * 20 + i * (Math.PI / 2);
+          g.lineBetween(
+            ox + Math.cos(a) * s(10),
+            oy + Math.sin(a) * s(10),
+            ox + Math.cos(a + 0.15) * s(17 + kick * 5),
+            oy + Math.sin(a + 0.15) * s(17 + kick * 5)
+          );
+        }
+      }
+      // 白炽核心与玻璃高光
+      g.fillStyle(0xffffff, 0.95);
+      g.fillCircle(ox, oy, s(3.2 + kick * 1.8));
+      g.fillStyle(0xe0f2fe, 0.75);
+      g.fillCircle(ox + cos * s(3.5) - px * s(3.5), oy + sin * s(3.5) - py * s(3.5), s(2));
       break;
     }
     case 'baton': {
-      // 脉冲护盾：弧形半透明能量盾面（无枪管）
-      const shieldR = s(17);
-      g.lineStyle(lw(7), 0xfb923c, 0.28 + kick * 0.45);
+      // 脉冲护盾：重装甲弧形发生器脊骨 + 双层橙色力场盾面 + 外扩震荡波（体现受击反震脉冲）
+      const shieldR = s(17.5);
+      // 外层脉冲柔光弧
+      g.lineStyle(lw(8.5), 0xfb923c, Math.min(0.95, 0.22 + kick * 0.5));
+      g.beginPath();
+      g.arc(wx, wy, shieldR + s(1.5), angle - 1.12, angle + 1.12, false);
+      g.strokePath();
+      if (kick > 0.05) {
+        // 击发时外扩震荡波弧
+        const waveR = shieldR + s((1 - kick) * 20 + 4);
+        g.lineStyle(lw(3.2), 0xfed7aa, Math.min(1, kick));
+        g.beginPath();
+        g.arc(wx, wy, waveR, angle - 1.18, angle + 1.18, false);
+        g.strokePath();
+      }
+      // 内侧深灰护盾握架脊骨
+      g.lineStyle(lw(3.8), 0x334155, 1);
+      g.beginPath();
+      g.arc(wx, wy, shieldR - s(3.5), angle - 0.85, angle + 0.85, false);
+      g.strokePath();
+      // 主力场盾面
+      g.lineStyle(lw(3.4), kick > 0.35 ? 0xffffff : tierColor, 1);
       g.beginPath();
       g.arc(wx, wy, shieldR, angle - 1.05, angle + 1.05, false);
       g.strokePath();
-      g.lineStyle(lw(3.5), tierColor, 1);
+      // 盾面亮白高光内弧
+      g.lineStyle(lw(1.5), 0xffedd5, 0.85);
       g.beginPath();
-      g.arc(wx, wy, shieldR, angle - 1.0, angle + 1.0, false);
+      g.arc(wx, wy, shieldR - s(0.8), angle - 0.68, angle + 0.68, false);
       g.strokePath();
-      g.fillStyle(0xfb923c, 0.9);
-      g.fillCircle(wx + cos * shieldR, wy + sin * shieldR, s(3.5));
+      // 上下能量锚点
+      g.fillStyle(0xf97316, 1);
+      for (const aOff of [-0.95, 0.95]) {
+        g.fillCircle(wx + Math.cos(angle + aOff) * shieldR, wy + Math.sin(angle + aOff) * shieldR, s(2.8));
+      }
+      // 中央反震脉冲发生核
+      const [cx, cy] = pt(shieldR / scale, 0);
+      g.fillStyle(0xfb923c, Math.min(0.95, 0.5 + kick * 0.4));
+      g.fillCircle(cx, cy, s(6 + kick * 3));
+      g.fillStyle(0xffffff, 1);
+      g.fillCircle(cx, cy, s(2.8 + kick * 1.2));
       break;
     }
     case 'missile': {
-      // 军工双联装方形发射巢 + 橙色露头弹头
-      g.fillStyle(0x1f2937, 1);
-      g.lineStyle(lw(2.5), tierColor, 1);
+      // 追踪微导弹：发射时 2 枚微导弹依次离巢喷焰飞出 -> 空舱回填补弹动画
+      const k = Math.min(1, Math.max(0, kick));
+      // 尾部喷口
+      g.fillStyle(0x475569, 1);
+      g.fillRect(wx - cos * s(13) - s(2.5), wy - sin * s(13) - s(2.5), s(5), s(5));
+      // 装甲发射巢主体
+      g.fillStyle(0x1f2937, 0.98);
+      g.lineStyle(lw(2.3), tierColor, 1);
       g.beginPath();
-      g.moveTo(wx - cos * s(10) - px * s(11), wy - sin * s(10) - py * s(11));
-      g.lineTo(wx + cos * s(10) - px * s(11), wy + sin * s(10) - py * s(11));
-      g.lineTo(wx + cos * s(10) + px * s(11), wy + sin * s(10) + py * s(11));
-      g.lineTo(wx - cos * s(10) + px * s(11), wy - sin * s(10) + py * s(11));
+      g.moveTo(...pt(-11, -10.5));
+      g.lineTo(...pt(9, -11.5));
+      g.lineTo(...pt(9, 11.5));
+      g.lineTo(...pt(-11, 10.5));
       g.closePath();
       g.fillPath();
       g.strokePath();
-      g.fillStyle(0xf97316, 1);
-      g.fillCircle(wx + cos * s(10) + px * s(5), wy + sin * s(10) + py * s(5), s(4));
-      g.fillCircle(wx + cos * s(10) - px * s(5), wy + sin * s(10) - py * s(5), s(4));
+      // 巢体中间分舱隔线与橙色警示带
+      g.lineStyle(lw(1.6), 0x475569, 0.9);
+      g.lineBetween(...pt(-11, 0), ...pt(9, 0));
+      g.lineStyle(lw(2.8), 0xf97316, 0.9);
+      g.lineBetween(...pt(-2, -10.5), ...pt(-2, 10.5));
+
+      // 发射阶段：前段(k > 0.42)显示空舱与尾部反冲焰（真实导弹子弹已从双舱口射出）；后段(0 < k <= 0.42)新弹滑入补装
+      if (k > 0.42) {
+        const backAlpha = (k - 0.42) / 0.58;
+        for (const side of [-5.5, 5.5]) {
+          // 尾部反冲尾焰喷出
+          g.fillStyle(0xf97316, 0.72 * backAlpha);
+          g.fillTriangle(
+            ...pt(-11.5, side - 3.2),
+            ...pt(-11.5, side + 3.2),
+            ...pt(-11.5 - 10 * backAlpha, side)
+          );
+          // 发射舱口空洞余烟
+          g.fillStyle(0x09090b, 0.92);
+          g.fillCircle(...pt(8.5, side), s(3.4));
+          g.fillStyle(0xfdba74, 0.65 * backAlpha);
+          g.fillCircle(...pt(9.5, side), s(2.4 * backAlpha));
+        }
+      } else {
+        // 待机或补弹阶段
+        const reloadProg = k > 0 ? 1 - k / 0.42 : 1; // 0 -> 1 滑回就位
+        const tipFwd = 10 + reloadProg * 6;
+        const baseFwd = 2 + reloadProg * 6;
+        // 尾部微弱点火光
+        g.fillStyle(0xfdba74, 0.75);
+        g.fillCircle(...pt(-11.5, -5.5), s(2.6));
+        g.fillCircle(...pt(-11.5, 5.5), s(2.6));
+        // 两枚露头圆锥追踪弹头（白弹体 + 橙红导引头）
+        for (const side of [-5.5, 5.5]) {
+          if (reloadProg < 0.95) {
+            g.fillStyle(0x09090b, 0.85);
+            g.fillCircle(...pt(8.5, side), s(3.3));
+          }
+          g.fillStyle(0xe2e8f0, 1);
+          g.fillTriangle(...pt(tipFwd, side), ...pt(baseFwd, side - 3.6), ...pt(baseFwd, side + 3.6));
+          g.fillStyle(0xf97316, 1);
+          g.fillTriangle(...pt(tipFwd, side), ...pt(tipFwd - 4, side - 1.9), ...pt(tipFwd - 4, side + 1.9));
+          g.fillStyle(0xfef08a, 1);
+          g.fillCircle(...pt(tipFwd - 0.8, side), s(1.1));
+        }
+      }
       break;
     }
     case 'railgun': {
-      // 超长双轨重型炮管 + 亮绿蓄能发光缝
-      g.lineStyle(lw(4), 0x334155, 1);
-      g.lineBetween(wx - cos * s(10) + px * s(4.5), wy - sin * s(10) + py * s(4.5), wx + cos * s(20) + px * s(4.5), wy + sin * s(20) + py * s(4.5));
-      g.lineBetween(wx - cos * s(10) - px * s(4.5), wy - sin * s(10) - py * s(4.5), wx + cos * s(20) - px * s(4.5), wy + sin * s(20) - py * s(4.5));
-      g.lineStyle(lw(2.5), 0x4ade80, 1);
-      g.lineBetween(wx - cos * s(4), wy - sin * s(4), wx + cos * s(19), wy + sin * s(19));
-      g.fillStyle(0x0f172a, 1);
-      g.lineStyle(lw(2), tierColor, 1);
-      g.fillCircle(wx - cos * s(6), wy - sin * s(6), s(7.5));
-      g.strokeCircle(wx - cos * s(6), wy - sin * s(6), s(7.5));
+      // 磁轨穿甲炮：重型后置电容仓 + 超长双平行电磁导轨 + 导轨线圈卡箍 + 绿光加速缝
+      // 后置重型蓄能电容仓
+      g.fillStyle(0x0f172a, 0.98);
+      g.lineStyle(lw(2.2), tierColor, 1);
+      g.beginPath();
+      g.moveTo(...pt(-14, -7.5));
+      g.lineTo(...pt(-1, -7.5));
+      g.lineTo(...pt(2, -5.5));
+      g.lineTo(...pt(2, 5.5));
+      g.lineTo(...pt(-1, 7.5));
+      g.lineTo(...pt(-14, 7.5));
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      // 电容仓内部绿色电池条
+      for (const off of [-10.5, -6.5, -2.5]) {
+        g.lineStyle(lw(2.2), kick > 0.3 ? 0xffffff : 0x4ade80, 0.95);
+        g.lineBetween(...pt(off, -4), ...pt(off, 4));
+      }
+      // 双长平行电磁导轨（外钢灰）
+      g.lineStyle(lw(3.8), 0x475569, 1);
+      g.lineBetween(...pt(-1, 4.8), ...pt(22, 4.8));
+      g.lineBetween(...pt(-1, -4.8), ...pt(22, -4.8));
+      // 导轨内侧金属高光
+      g.lineStyle(lw(1.2), 0xcbd5e1, 0.7);
+      g.lineBetween(...pt(1, 3.6), ...pt(21, 3.6));
+      g.lineBetween(...pt(1, -3.6), ...pt(21, -3.6));
+      // 导轨加速卡箍
+      g.lineStyle(lw(1.8), 0x94a3b8, 0.95);
+      for (const off of [6, 12, 17.5]) {
+        g.lineBetween(...pt(off, -6.2), ...pt(off, 6.2));
+      }
+      // 中央贯穿亮绿电磁加速槽
+      g.lineStyle(lw(2.6 + kick * 2.2), 0x4ade80, 1);
+      g.lineBetween(...pt(-2, 0), ...pt(21, 0));
+      g.lineStyle(lw(1.1 + kick * 1.2), 0xffffff, 0.95);
+      g.lineBetween(...pt(10, 0), ...pt(22 + kick * 8, 0));
+      // 枪口穿甲聚焦点 / 击发爆闪
+      g.fillStyle(0x4ade80, Math.min(0.95, 0.45 + kick * 0.45));
+      g.fillCircle(...pt(22, 0), s(4.2 + kick * 5));
+      if (kick > 0.1) {
+        g.fillStyle(0xffffff, Math.min(1, kick));
+        g.fillCircle(...pt(22.5, 0), s(3 + kick * 2.2));
+      }
       break;
     }
     case 'grenade': {
-      // 粗短圆筒转轮榴弹枪 + 橙红警示环
-      g.lineStyle(lw(11), 0x27272a, 1);
-      g.lineBetween(wx - cos * s(8), wy - sin * s(8), wx + cos * s(14), wy + sin * s(14));
-      g.lineStyle(lw(3), 0xef4444, 1);
-      g.lineBetween(wx + cos * s(8) - px * s(5.5), wy + sin * s(8) - py * s(5.5), wx + cos * s(8) + px * s(5.5), wy + sin * s(8) + py * s(5.5));
+      // 震爆榴弹筒：工业厚重后托 + 6孔转轮弹鼓（红弹底） + 粗短广口爆破炮管 + 警示环
+      // 后托握把
+      g.fillStyle(0x27272a, 1);
+      g.fillTriangle(...pt(-14, -4), ...pt(-6, -5.5), ...pt(-6, 5.5));
+      // 粗短大口径炮管
+      g.lineStyle(lw(10.5), 0x27272a, 1);
+      g.lineBetween(...pt(-4, 0), ...pt(14.5, 0));
+      // 炮口爆破焰光（开火瞬间）
+      if (kick > 0.1) {
+        const blast = Math.min(1, kick);
+        g.fillStyle(0xef4444, 0.75 * blast);
+        g.fillTriangle(...pt(14.5, -6.5), ...pt(14.5, 6.5), ...pt(14.5 + 15 * blast, 0));
+        g.fillStyle(0xfef08a, 0.9 * blast);
+        g.fillCircle(...pt(16.5, 0), s(4.5 * blast));
+      }
+      // 炮口加粗消焰喇叭环
+      g.lineStyle(lw(2.8), 0x52525b, 1);
+      g.lineBetween(...pt(14.5, -7), ...pt(14.5, 7));
+      // 红橙爆破警示箍
+      g.lineStyle(lw(3.2), 0xef4444, 1);
+      g.lineBetween(...pt(9.5, -5.8), ...pt(9.5, 5.8));
+      g.lineStyle(lw(1.6), 0xf59e0b, 0.95);
+      g.lineBetween(...pt(6.5, -5.4), ...pt(6.5, 5.4));
+      // 大号转轮弹鼓（开火时随 kick 旋转一格）
+      const [dx, dy] = pt(-2.5, 0);
       g.fillStyle(0x18181b, 1);
-      g.lineStyle(lw(2.5), tierColor, 1);
-      g.fillCircle(wx - cos * s(3), wy - sin * s(3), s(9.5));
-      g.strokeCircle(wx - cos * s(3), wy - sin * s(3), s(9.5));
+      g.lineStyle(lw(2.4), tierColor, 1);
+      g.fillCircle(dx, dy, s(9.8));
+      g.strokeCircle(dx, dy, s(9.8));
+      const drumRot = kick > 0 ? (1 - kick) * (Math.PI / 3) : 0;
+      for (let i = 0; i < 6; i++) {
+        const a = angle + drumRot + (Math.PI * 2 / 6) * i;
+        const cx = dx + Math.cos(a) * s(5.2);
+        const cy = dy + Math.sin(a) * s(5.2);
+        g.fillStyle(i % 2 === 0 ? 0xef4444 : 0xf97316, 0.95);
+        g.fillCircle(cx, cy, s(2));
+      }
+      g.fillStyle(0x71717a, 1);
+      g.fillCircle(dx, dy, s(2.2));
       break;
     }
     case 'cryo_beam': {
-      // 双筒液氮枪 + 后挂冰蓝玻璃冷媒罐
-      g.lineStyle(lw(3), 0x38bdf8, 1);
-      g.lineBetween(wx + px * s(3), wy + py * s(3), wx + cos * s(16) + px * s(3), wy + sin * s(16) + py * s(3));
-      g.lineBetween(wx - px * s(3), wy - py * s(3), wx + cos * s(16) - px * s(3), wy + sin * s(16) - py * s(3));
-      g.fillStyle(0x0ea5e9, 0.7);
-      g.lineStyle(lw(2), tierColor, 1);
-      g.fillCircle(wx - cos * s(7), wy - sin * s(7), s(7));
-      g.strokeCircle(wx - cos * s(7), wy - sin * s(7), s(7));
+      // 极寒脉冲枪：后挂加压玻璃液氮罐 + 金属冷媒调压阀 + 双管极寒喷射管（体现高频减速）
+      // 双管液氮枪管
+      g.lineStyle(lw(3.2), 0x38bdf8, 1);
+      g.lineBetween(...pt(-1, 3.2), ...pt(17.5, 3.2));
+      g.lineBetween(...pt(-1, -3.2), ...pt(17.5, -3.2));
+      // 枪管中段散热冰蓝翅片
+      g.lineStyle(lw(2), 0xe0f2fe, 0.95);
+      for (const off of [5, 10, 14.5]) {
+        g.lineBetween(...pt(off, -5.2), ...pt(off, 5.2));
+      }
+      // 金属调压阀颈部
+      g.lineStyle(lw(4), 0x475569, 1);
+      g.lineBetween(...pt(-1, -6), ...pt(-1, 6));
+      // 加压冰蓝冷媒玻璃罐
+      const [tx, ty] = pt(-8.5, 0);
+      g.fillStyle(kick > 0.25 ? 0x38bdf8 : 0x0284c7, 0.85);
+      g.lineStyle(lw(2.2), tierColor, 1);
+      g.fillCircle(tx, ty, s(7.6));
+      g.strokeCircle(tx, ty, s(7.6));
+      // 玻璃罐高光与冰晶泡
+      g.fillStyle(0xbae6fd, 0.9);
+      g.fillCircle(tx + cos * s(2) - px * s(2.5), ty + sin * s(2) - py * s(2.5), s(2.4));
+      g.fillStyle(0xffffff, 0.95);
+      g.fillCircle(tx - cos * s(1.5) + px * s(2), ty - sin * s(1.5) + py * s(2), s(1.2));
+      // 枪口极寒寒气尖点与喷射冰雾锥
+      if (kick > 0.1) {
+        g.fillStyle(0xe0f2fe, 0.72 * Math.min(1, kick));
+        g.fillTriangle(...pt(17.5, -3.5), ...pt(17.5, 3.5), ...pt(17.5 + 12 * kick, 0));
+      }
+      g.fillStyle(0xe0f2fe, 0.95);
+      g.fillCircle(...pt(18, 0), s(2.6 + kick * 1.8));
       break;
     }
     case 'frost_nova': {
-      // 巨型棱角冰晶战锤
-      g.lineStyle(lw(4), 0x64748b, 1);
-      g.lineBetween(wx - cos * s(12), wy - sin * s(12), wx + cos * s(11), wy + sin * s(11));
-      const hx = wx + cos * s(12);
-      const hy = wy + sin * s(12);
-      g.fillStyle(0x7dd3fc, 0.92);
-      g.lineStyle(lw(2.5), tierColor, 1);
+      // 冰晶冲击锤：包铁长锤柄 + 锻钢套环 + 多面切面巨型冰晶锤头与震荡寒芒（360° 圆形 PBAoE）
+      // 锤柄
+      g.lineStyle(lw(4.4), 0x475569, 1);
+      g.lineBetween(...pt(-15, 0), ...pt(10, 0));
+      // 握把绑带
+      g.lineStyle(lw(2), 0x94a3b8, 0.9);
+      for (const off of [-12, -8, -4]) {
+        g.lineBetween(...pt(off, -2.5), ...pt(off, 2.5));
+      }
+      // 锤头底座铁箍
+      g.lineStyle(lw(4.2), 0x334155, 1);
+      g.lineBetween(...pt(6, -6.5), ...pt(6, 6.5));
+      // 锤击瞬间冰霜爆闪光圈
+      if (kick > 0.08) {
+        const [hx, hy] = pt(14.5, 0);
+        g.fillStyle(0x7dd3fc, 0.36 * Math.min(1, kick));
+        g.fillCircle(hx, hy, s(15 + (1 - kick) * 14));
+      }
+      // 巨型多面切面冰晶锤头
+      g.fillStyle(kick > 0.45 ? 0xe0f2fe : 0x38bdf8, 0.94);
+      g.lineStyle(lw(2.3), tierColor, 1);
       g.beginPath();
-      g.moveTo(hx - px * s(11), hy - py * s(11));
-      g.lineTo(hx + cos * s(8) - px * s(8), hy + sin * s(8) - py * s(8));
-      g.lineTo(hx + cos * s(10), hy + sin * s(10));
-      g.lineTo(hx + cos * s(8) + px * s(8), hy + sin * s(8) + py * s(8));
-      g.lineTo(hx + px * s(11), hy + py * s(11));
-      g.lineTo(hx - cos * s(4) + px * s(9), hy - sin * s(4) + py * s(9));
-      g.lineTo(hx - cos * s(4) - px * s(9), hy - sin * s(4) - py * s(9));
+      g.moveTo(...pt(7, -11.5));
+      g.lineTo(...pt(14, -14)); // 上尖冰刺
+      g.lineTo(...pt(19.5, -8.5));
+      g.lineTo(...pt(22.5, 0)); // 前尖重击面
+      g.lineTo(...pt(19.5, 8.5));
+      g.lineTo(...pt(14, 14)); // 下尖冰刺
+      g.lineTo(...pt(7, 11.5));
+      g.lineTo(...pt(8.5, 0));
       g.closePath();
       g.fillPath();
       g.strokePath();
+      // 锤头切面高光折射
+      g.fillStyle(0xe0f2fe, 0.85);
+      g.beginPath();
+      g.moveTo(...pt(10, -8));
+      g.lineTo(...pt(18, -6));
+      g.lineTo(...pt(20.5, 0));
+      g.lineTo(...pt(13.5, 0));
+      g.closePath();
+      g.fillPath();
+      // 内部冰晶亮核
+      g.fillStyle(0xffffff, 0.95);
+      g.fillCircle(...pt(14.5, 0), s(2.8 + kick * 1.6));
       break;
     }
     case 'laser': {
-      // 聚焦镭射仪：三角棱镜底座 + 三爪聚焦钳 + 绯红晶核
-      g.fillStyle(0x1f2937, 1);
-      g.lineStyle(lw(2.4), tierColor, 1);
+      // 聚焦镭射仪：三角光学发射舱 + 三片聚焦镜爪 + 绯红蓄能棱镜（体现持续贯穿切割光束）
+      const pulse = animT > 0 ? Math.sin(animT * 16) * s(1.1) : 0;
+      // 三角光学底盘
+      g.fillStyle(0x1f2937, 0.98);
+      g.lineStyle(lw(2.2), tierColor, 1);
       g.beginPath();
-      g.moveTo(wx - cos * s(11) - px * s(9), wy - sin * s(11) - py * s(9));
-      g.lineTo(wx + cos * s(11), wy + sin * s(11));
-      g.lineTo(wx - cos * s(11) + px * s(9), wy - sin * s(11) + py * s(9));
+      g.moveTo(...pt(-12, -10));
+      g.lineTo(...pt(10, -4.5));
+      g.lineTo(...pt(10, 4.5));
+      g.lineTo(...pt(-12, 10));
       g.closePath();
       g.fillPath();
       g.strokePath();
-      // 聚焦爪
+      // 机身内部绯红光导管
+      g.lineStyle(lw(2.2 + kick * 1.6), kick > 0.3 ? 0xfda4af : 0xf43f5e, 0.95);
+      g.lineBetween(...pt(-8, 0), ...pt(10, 0));
+      // 尾端散热格栅
+      g.lineStyle(lw(1.8), 0x64748b, 0.9);
+      g.lineBetween(...pt(-9, -6.5), ...pt(-9, 6.5));
+      // 三爪光学聚焦钳（向焦点收束）
       g.lineStyle(lw(2.2), 0x94a3b8, 1);
-      g.lineBetween(wx + cos * s(6) + px * s(6), wy + sin * s(6) + py * s(6), wx + cos * s(17) + px * s(3), wy + sin * s(17) + py * s(3));
-      g.lineBetween(wx + cos * s(6) - px * s(6), wy + sin * s(6) - py * s(6), wx + cos * s(17) - px * s(3), wy + sin * s(17) - py * s(3));
-      // 绯红发光棱镜核心
-      const pulse = animT > 0 ? Math.sin(animT * 16) * s(1) : 0;
-      g.fillStyle(0xf43f5e, 0.35);
-      g.fillCircle(wx + cos * s(13), wy + sin * s(13), s(6.5) + pulse);
+      g.lineBetween(...pt(6, 7.5), ...pt(18.5, 3.2));
+      g.lineBetween(...pt(6, -7.5), ...pt(18.5, -3.2));
+      // 前置焦距环
+      g.lineStyle(lw(1.8), 0xfb7185, 0.9);
+      g.lineBetween(...pt(11.5, -5.2), ...pt(11.5, 5.2));
+      // 聚焦点白炽绯红晶核
+      const [fx, fy] = pt(16, 0);
+      g.fillStyle(0xf43f5e, Math.min(0.9, 0.36 + kick * 0.45));
+      g.fillCircle(fx, fy, s(6.2 + kick * 3.8) + pulse);
+      g.fillStyle(0xfda4af, 0.95);
+      g.fillCircle(fx, fy, s(3.2 + kick * 1.4));
       g.fillStyle(0xffffff, 1);
-      g.fillCircle(wx + cos * s(13), wy + sin * s(13), s(2.8));
+      g.fillCircle(fx, fy, s(1.6 + kick * 1.0));
       break;
     }
     default: {
-      // repulsor 掌心激光炮：白色圆环 + 蓝色核心 + 两侧散热翼
-      g.fillStyle(0xffffff, 1);
-      g.lineStyle(lw(3), tierColor, 1);
-      g.fillCircle(wx, wy, s(11.5));
-      g.strokeCircle(wx, wy, s(11.5));
+      // repulsor 掌心激光炮：银白装甲圆掌环 + 后掠散热翼 + 同心青光聚能瞳 + 双叉发射口（体现高速能量弹）
+      const pulse = animT > 0 ? Math.sin(animT * 14) * s(0.9) : 0;
+      // 两侧后掠散热翼
+      g.fillStyle(0x475569, 1);
+      g.fillTriangle(...pt(-4, 10), ...pt(7, 13.5), ...pt(1, 7));
+      g.fillTriangle(...pt(-4, -10), ...pt(7, -13.5), ...pt(1, -7));
+      // 主体装甲圆掌基座
+      g.fillStyle(0xf8fafc, 1);
+      g.lineStyle(lw(2.6), tierColor, 1);
+      g.fillCircle(wx, wy, s(11));
+      g.strokeCircle(wx, wy, s(11));
+      // 内圈金属机械环
+      g.lineStyle(lw(1.8), 0x334155, 0.85);
+      g.strokeCircle(wx, wy, s(7.6));
+      // 双叉前导流发射口
+      g.lineStyle(lw(2.6), 0x64748b, 1);
+      g.lineBetween(...pt(7, 4.2), ...pt(17.5, 3.2));
+      g.lineBetween(...pt(7, -4.2), ...pt(17.5, -3.2));
+      // 青色高能聚能核心
+      g.fillStyle(def.color, Math.min(0.9, 0.35 + kick * 0.45));
+      g.fillCircle(wx, wy, s(6.8 + kick * 2.5) + pulse);
       g.fillStyle(def.color, 1);
-      g.fillCircle(wx, wy, s(5.5));
-      g.lineStyle(lw(3), 0x94a3b8, 1);
-      g.lineBetween(wx + px * s(11), wy + py * s(11), wx + cos * s(8) + px * s(14), wy + sin * s(8) + py * s(14));
-      g.lineBetween(wx - px * s(11), wy - py * s(11), wx + cos * s(8) - px * s(14), wy + sin * s(8) - py * s(14));
-      g.lineStyle(lw(3.5), def.color, 1);
-      g.lineBetween(wx + cos * s(5), wy + sin * s(5), wx + cos * s(17), wy + sin * s(17));
+      g.fillCircle(wx, wy, s(4.8 + kick * 1.2));
+      g.fillStyle(0xffffff, 1);
+      g.fillCircle(wx, wy, s(2.2 + kick * 0.8));
+      // 前向发射能量束尖点 / 炮口闪光
+      g.lineStyle(lw(3 + kick * 2), def.color, 1);
+      g.lineBetween(...pt(5, 0), ...pt(18.5 + kick * 8, 0));
+      g.fillStyle(0xffffff, 0.95);
+      g.fillCircle(...pt(18.5, 0), s(2 + kick * 3));
+      if (kick > 0.1) {
+        g.lineStyle(lw(1.8), 0x67e8f9, Math.min(1, kick));
+        g.strokeCircle(...pt(18.5, 0), s(4 + (1 - kick) * 7));
+      }
       break;
     }
   }

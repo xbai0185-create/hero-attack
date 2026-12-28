@@ -1,5 +1,5 @@
 import * as Phaser from 'phaser';
-import type { ButtonVariant, GameSettings, StatDelta, WeaponId } from '../types/game';
+import type { ButtonVariant, GameSettings, ModuleId, StatDelta, WeaponId } from '../types/game';
 import { BEST_WAVE_KEY, clamp, DEFAULT_SETTINGS, SETTINGS_KEY, UI_THEME, WEAPON_DEFS } from './constants';
 import { drawWeaponShape } from '../objects/WeaponSystem';
 
@@ -470,6 +470,471 @@ export function drawUiIcon(
       g.fillRect(cx - r * 0.2, cy - r * 0.2, r * 0.4, r * 0.4);
       break;
     }
+  }
+}
+
+/**
+ * 绘制四方形武器模块图标，并在周围叠加每个模块专属的特征特效
+ */
+export function drawModuleIcon(
+  g: Phaser.GameObjects.Graphics,
+  moduleId: ModuleId,
+  cx: number,
+  cy: number,
+  size: number,
+  color: number
+): void {
+  const s = size * 0.56; // 核心四方形边长
+  const half = s / 2;
+  const outer = size * 0.46; // 外围特效半径
+  const lw = Math.max(1.5, size * 0.032);
+
+  // 1) 外围专属特征特效（画在四方形芯片周围）
+  switch (moduleId) {
+    case 'mod_hunter': {
+      // 猎杀校准器：四角 L 形锁定框 + 四向准星短刻度
+      const b = outer * 0.92;
+      const l = outer * 0.34;
+      g.lineStyle(lw * 1.15, color, 0.95);
+      // 左上
+      g.lineBetween(cx - b, cy - b, cx - b + l, cy - b);
+      g.lineBetween(cx - b, cy - b, cx - b, cy - b + l);
+      // 右上
+      g.lineBetween(cx + b, cy - b, cx + b - l, cy - b);
+      g.lineBetween(cx + b, cy - b, cx + b, cy - b + l);
+      // 左下
+      g.lineBetween(cx - b, cy + b, cx - b + l, cy + b);
+      g.lineBetween(cx - b, cy + b, cx - b, cy + b - l);
+      // 右下
+      g.lineBetween(cx + b, cy + b, cx + b - l, cy + b);
+      g.lineBetween(cx + b, cy + b, cx + b, cy + b - l);
+      // 四向十字准星短线
+      g.lineStyle(lw, 0xffffff, 0.85);
+      g.lineBetween(cx, cy - outer * 1.04, cx, cy - half * 1.08);
+      g.lineBetween(cx, cy + half * 1.08, cx, cy + outer * 1.04);
+      g.lineBetween(cx - outer * 1.04, cy, cx - half * 1.08, cy);
+      g.lineBetween(cx + half * 1.08, cy, cx + outer * 1.04, cy);
+      break;
+    }
+    case 'mod_chain': {
+      // 电弧导流器：左右跳动折线闪电弧 + 上下电火花
+      g.lineStyle(lw * 1.15, 0xfef08a, 0.98);
+      // 左侧闪电
+      g.beginPath();
+      g.moveTo(cx - half, cy - half * 0.35);
+      g.lineTo(cx - outer * 0.78, cy - half * 0.62);
+      g.lineTo(cx - outer * 0.68, cy - half * 0.05);
+      g.lineTo(cx - outer * 1.02, cy + half * 0.25);
+      g.strokePath();
+      // 右侧闪电
+      g.beginPath();
+      g.moveTo(cx + half, cy + half * 0.32);
+      g.lineTo(cx + outer * 0.78, cy + half * 0.58);
+      g.lineTo(cx + outer * 0.68, cy - half * 0.02);
+      g.lineTo(cx + outer * 1.02, cy - half * 0.32);
+      g.strokePath();
+      // 上下小电火花
+      g.lineStyle(lw * 0.9, color, 0.95);
+      g.lineBetween(cx - half * 0.35, cy - half, cx - half * 0.55, cy - outer * 0.92);
+      g.lineBetween(cx - half * 0.55, cy - outer * 0.92, cx - half * 0.15, cy - outer * 0.85);
+      g.lineBetween(cx + half * 0.35, cy + half, cx + half * 0.55, cy + outer * 0.92);
+      g.lineBetween(cx + half * 0.55, cy + outer * 0.92, cx + half * 0.15, cy + outer * 0.85);
+      break;
+    }
+    case 'mod_blast': {
+      // 爆裂聚能芯：四角放射爆炸火焰刺 + 震荡外弧
+      g.fillStyle(color, 0.92);
+      const spikeBase = half * 0.82;
+      const spikeTip = outer * 1.02;
+      const corners = [
+        [-1, -1],
+        [1, -1],
+        [1, 1],
+        [-1, 1]
+      ];
+      for (const [dx, dy] of corners) {
+        g.fillTriangle(
+          cx + dx * spikeBase - dy * size * 0.06,
+          cy + dy * spikeBase + dx * size * 0.06,
+          cx + dx * spikeBase + dy * size * 0.06,
+          cy + dy * spikeBase - dx * size * 0.06,
+          cx + dx * spikeTip * 0.86,
+          cy + dy * spikeTip * 0.86
+        );
+      }
+      g.fillStyle(0xfef08a, 0.95);
+      for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+        g.fillCircle(cx + dx * outer * 0.84, cy + dy * outer * 0.84, size * 0.036);
+      }
+      g.lineStyle(lw * 0.9, 0xfdba74, 0.75);
+      g.beginPath();
+      g.arc(cx, cy, outer * 0.88, -0.35, 0.35, false);
+      g.strokePath();
+      g.beginPath();
+      g.arc(cx, cy, outer * 0.88, Math.PI - 0.35, Math.PI + 0.35, false);
+      g.strokePath();
+      break;
+    }
+    case 'mod_pierce': {
+      // 相位穿甲棱镜：水平贯穿箭矢流光（左进右穿）
+      const ys = [-half * 0.42, 0, half * 0.42];
+      g.lineStyle(lw, color, 0.9);
+      for (const dy of ys) {
+        const len = dy === 0 ? outer * 1.04 : outer * 0.9;
+        g.lineBetween(cx - len, cy + dy, cx - half, cy + dy);
+        g.lineBetween(cx + half, cy + dy, cx + len, cy + dy);
+        // 右侧穿甲箭头
+        const ax = cx + len;
+        const ay = cy + dy;
+        const ah = size * (dy === 0 ? 0.075 : 0.055);
+        g.fillStyle(dy === 0 ? 0xffffff : color, 0.95);
+        g.fillTriangle(ax + ah * 0.85, ay, ax - ah * 0.6, ay - ah * 0.75, ax - ah * 0.6, ay + ah * 0.75);
+      }
+      break;
+    }
+    case 'mod_overload': {
+      // 过载电容：左右双层能量脉冲波 + 上下电容储能条
+      g.lineStyle(lw * 1.05, color, 0.9);
+      g.beginPath();
+      g.arc(cx, cy, half * 1.18, -0.65, 0.65, false);
+      g.strokePath();
+      g.beginPath();
+      g.arc(cx, cy, half * 1.18, Math.PI - 0.65, Math.PI + 0.65, false);
+      g.strokePath();
+      g.lineStyle(lw * 0.85, 0xf0abfc, 0.8);
+      g.beginPath();
+      g.arc(cx, cy, outer * 0.94, -0.5, 0.5, false);
+      g.strokePath();
+      g.beginPath();
+      g.arc(cx, cy, outer * 0.94, Math.PI - 0.5, Math.PI + 0.5, false);
+      g.strokePath();
+      // 上下储能柱
+      g.fillStyle(0xf0abfc, 0.95);
+      const bw = s * 0.22;
+      const bh = size * 0.065;
+      g.fillRect(cx - bw * 1.18, cy - outer * 0.9, bw, bh);
+      g.fillRect(cx + bw * 0.18, cy - outer * 0.9, bw, bh);
+      g.fillRect(cx - bw * 1.18, cy + outer * 0.9 - bh, bw, bh);
+      g.fillRect(cx + bw * 0.18, cy + outer * 0.9 - bh, bw, bh);
+      break;
+    }
+    case 'mod_cryo': {
+      // 极寒减速阀：八向冰晶棱针 + 雪花分叉
+      g.lineStyle(lw * 1.1, 0xe0f2fe, 0.95);
+      const dirs = [
+        [0, -1],
+        [1, 0],
+        [0, 1],
+        [-1, 0]
+      ];
+      for (const [dx, dy] of dirs) {
+        const x1 = cx + dx * half * 1.02;
+        const y1 = cy + dy * half * 1.02;
+        const x2 = cx + dx * outer * 1.02;
+        const y2 = cy + dy * outer * 1.02;
+        g.lineBetween(x1, y1, x2, y2);
+        // 雪花侧枝
+        const mx = cx + dx * outer * 0.78;
+        const my = cy + dy * outer * 0.78;
+        const branch = size * 0.08;
+        g.lineBetween(mx, my, mx + (dx === 0 ? -branch : dx * branch * 0.5), my + (dy === 0 ? -branch : dy * branch * 0.5));
+        g.lineBetween(mx, my, mx + (dx === 0 ? branch : dx * branch * 0.5), my + (dy === 0 ? branch : dy * branch * 0.5));
+      }
+      g.lineStyle(lw * 0.9, color, 0.95);
+      for (const [dx, dy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        g.lineBetween(cx + dx * half * 0.9, cy + dy * half * 0.9, cx + dx * outer * 0.72, cy + dy * outer * 0.72);
+      }
+      break;
+    }
+  }
+
+  // 2) 四方形金属芯片主体
+  const pinW = Math.max(2, size * 0.055);
+  const pinL = Math.max(3, size * 0.07);
+  g.fillStyle(color, 0.75);
+  for (const offset of [-s * 0.24, s * 0.24]) {
+    g.fillRect(cx + offset - pinW / 2, cy - half - pinL * 0.65, pinW, pinL);
+    g.fillRect(cx + offset - pinW / 2, cy + half - pinL * 0.35, pinW, pinL);
+    g.fillRect(cx - half - pinL * 0.65, cy + offset - pinW / 2, pinL, pinW);
+    g.fillRect(cx + half - pinL * 0.35, cy + offset - pinW / 2, pinL, pinW);
+  }
+
+  // 微发光外框
+  g.fillStyle(color, 0.2);
+  g.fillRect(cx - half - lw * 1.2, cy - half - lw * 1.2, s + lw * 2.4, s + lw * 2.4);
+
+  // 深色芯片底座 + 亮色四方边框
+  g.fillStyle(0x111827, 0.98);
+  g.fillRect(cx - half, cy - half, s, s);
+  g.lineStyle(lw * 1.2, color, 1);
+  g.strokeRect(cx - half, cy - half, s, s);
+
+  // 芯片内框纹理
+  const inner = s * 0.64;
+  g.lineStyle(Math.max(1, lw * 0.55), color, 0.45);
+  g.strokeRect(cx - inner / 2, cy - inner / 2, inner, inner);
+
+  // 3) 芯片内部专属符号核心
+  switch (moduleId) {
+    case 'mod_hunter':
+      g.lineStyle(lw * 0.85, color, 0.95);
+      g.strokeCircle(cx, cy, s * 0.19);
+      g.fillStyle(0xffffff, 0.95);
+      g.fillCircle(cx, cy, s * 0.085);
+      break;
+    case 'mod_chain':
+      g.fillStyle(0xfef08a, 1);
+      g.beginPath();
+      g.moveTo(cx + s * 0.08, cy - s * 0.28);
+      g.lineTo(cx - s * 0.16, cy + s * 0.03);
+      g.lineTo(cx + s * 0.02, cy + s * 0.03);
+      g.lineTo(cx - s * 0.08, cy + s * 0.28);
+      g.lineTo(cx + s * 0.16, cy - s * 0.03);
+      g.lineTo(cx - s * 0.02, cy - s * 0.03);
+      g.closePath();
+      g.fillPath();
+      break;
+    case 'mod_blast':
+      g.fillStyle(color, 1);
+      g.beginPath();
+      g.moveTo(cx, cy - s * 0.26);
+      g.lineTo(cx + s * 0.26, cy);
+      g.lineTo(cx, cy + s * 0.26);
+      g.lineTo(cx - s * 0.26, cy);
+      g.closePath();
+      g.fillPath();
+      g.fillStyle(0xffffff, 0.95);
+      g.fillCircle(cx, cy, s * 0.09);
+      break;
+    case 'mod_pierce':
+      g.fillStyle(color, 0.95);
+      g.beginPath();
+      g.moveTo(cx - s * 0.22, cy - s * 0.16);
+      g.lineTo(cx + s * 0.24, cy);
+      g.lineTo(cx - s * 0.22, cy + s * 0.16);
+      g.lineTo(cx - s * 0.08, cy);
+      g.closePath();
+      g.fillPath();
+      break;
+    case 'mod_overload':
+      g.fillStyle(color, 0.95);
+      g.fillRect(cx - s * 0.22, cy - s * 0.16, s * 0.12, s * 0.32);
+      g.fillStyle(0xf0abfc, 0.98);
+      g.fillRect(cx - s * 0.06, cy - s * 0.22, s * 0.12, s * 0.44);
+      g.fillStyle(0xffffff, 0.95);
+      g.fillRect(cx + s * 0.1, cy - s * 0.16, s * 0.12, s * 0.32);
+      break;
+    case 'mod_cryo':
+      g.lineStyle(lw * 1.1, 0xe0f2fe, 1);
+      g.lineBetween(cx, cy - s * 0.24, cx, cy + s * 0.24);
+      g.lineBetween(cx - s * 0.24, cy, cx + s * 0.24, cy);
+      g.lineStyle(lw * 0.85, color, 0.95);
+      g.lineBetween(cx - s * 0.16, cy - s * 0.16, cx + s * 0.16, cy + s * 0.16);
+      g.lineBetween(cx + s * 0.16, cy - s * 0.16, cx - s * 0.16, cy + s * 0.16);
+      break;
+  }
+}
+
+/**
+ * 绘制升级强化卡片的简洁专属几何图案
+ */
+export function drawUpgradeIcon(
+  g: Phaser.GameObjects.Graphics,
+  opt: { name: string; stats: StatDelta },
+  cx: number,
+  cy: number,
+  size: number,
+  color: number
+): void {
+  const r = size * 0.42;
+  const lw = Math.max(2, size * 0.052);
+  g.lineStyle(lw, color, 1);
+  g.fillStyle(color, 0.22);
+
+  const name = opt.name;
+  let kind: string;
+  if (name === '火力增幅') kind = 'power';
+  else if (name === '极速充能') kind = 'bolt';
+  else if (name === '装甲加固') kind = 'cross';
+  else if (name === '护盾扩容') kind = 'shield';
+  else if (name === '推进器升级') kind = 'speed';
+  else if (name === '幸运核心') kind = 'star';
+  else if (name === '暴击校准') kind = 'crit';
+  else if (name === '纳米吸血') kind = 'drop';
+  else if (name === '迷你反应堆') kind = 'reactor';
+  else if (name === '纳米护甲片') kind = 'plate';
+  else if (name === '瞄准芯片') kind = 'diamond';
+  else if (name === '超频散热扇') kind = 'fan';
+  else if (name === '吸金磁铁') kind = 'magnet';
+  else if (name === '超级充电宝') kind = 'battery';
+  else if (opt.stats.dmgPct) kind = 'power';
+  else if (opt.stats.atkSpd) kind = 'bolt';
+  else if (opt.stats.maxHp) kind = 'cross';
+  else if (opt.stats.maxShield || opt.stats.armor) kind = 'shield';
+  else if (opt.stats.speedPct || opt.stats.dodge) kind = 'speed';
+  else if (opt.stats.crit) kind = 'crit';
+  else if (opt.stats.lifesteal) kind = 'drop';
+  else if (opt.stats.pickup) kind = 'magnet';
+  else if (opt.stats.luck || opt.stats.harvesting) kind = 'star';
+  else kind = 'diamond';
+
+  switch (kind) {
+    case 'power': // 向上粗箭头（火力增幅）
+      g.fillStyle(color, 0.92);
+      g.fillTriangle(cx, cy - r * 0.85, cx + r * 0.68, cy - r * 0.02, cx - r * 0.68, cy - r * 0.02);
+      g.fillRect(cx - r * 0.24, cy - r * 0.05, r * 0.48, r * 0.8);
+      break;
+    case 'bolt': // 简洁闪电（极速充能）
+      g.fillStyle(color, 0.95);
+      g.beginPath();
+      g.moveTo(cx + r * 0.16, cy - r * 0.88);
+      g.lineTo(cx - r * 0.48, cy + r * 0.08);
+      g.lineTo(cx + r * 0.04, cy + r * 0.08);
+      g.lineTo(cx - r * 0.18, cy + r * 0.88);
+      g.lineTo(cx + r * 0.48, cy - r * 0.1);
+      g.lineTo(cx - r * 0.04, cy - r * 0.1);
+      g.closePath();
+      g.fillPath();
+      break;
+    case 'cross': // 粗体十字（装甲加固/生命）
+      g.fillStyle(color, 0.95);
+      g.fillRect(cx - r * 0.25, cy - r * 0.78, r * 0.5, r * 1.56);
+      g.fillRect(cx - r * 0.78, cy - r * 0.25, r * 1.56, r * 0.5);
+      break;
+    case 'shield': // 盾牌轮廓 + 中心点（护盾扩容）
+      g.beginPath();
+      g.moveTo(cx, cy - r * 0.82);
+      g.lineTo(cx + r * 0.72, cy - r * 0.44);
+      g.lineTo(cx + r * 0.58, cy + r * 0.34);
+      g.lineTo(cx, cy + r * 0.85);
+      g.lineTo(cx - r * 0.58, cy + r * 0.34);
+      g.lineTo(cx - r * 0.72, cy - r * 0.44);
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      g.fillStyle(0xffffff, 0.9);
+      g.fillCircle(cx, cy - r * 0.02, r * 0.18);
+      break;
+    case 'speed': // 双右箭头（推进器升级）
+      g.lineStyle(lw * 1.25, color, 1);
+      g.beginPath();
+      g.moveTo(cx - r * 0.65, cy - r * 0.55);
+      g.lineTo(cx - r * 0.08, cy);
+      g.lineTo(cx - r * 0.65, cy + r * 0.55);
+      g.strokePath();
+      g.beginPath();
+      g.moveTo(cx + r * 0.05, cy - r * 0.55);
+      g.lineTo(cx + r * 0.65, cy);
+      g.lineTo(cx + r * 0.05, cy + r * 0.55);
+      g.strokePath();
+      break;
+    case 'star': // 四角星芒（幸运核心）
+      g.fillStyle(color, 0.95);
+      g.beginPath();
+      g.moveTo(cx, cy - r * 0.88);
+      g.lineTo(cx + r * 0.24, cy - r * 0.24);
+      g.lineTo(cx + r * 0.88, cy);
+      g.lineTo(cx + r * 0.24, cy + r * 0.24);
+      g.lineTo(cx, cy + r * 0.88);
+      g.lineTo(cx - r * 0.24, cy + r * 0.24);
+      g.lineTo(cx - r * 0.88, cy);
+      g.lineTo(cx - r * 0.24, cy - r * 0.24);
+      g.closePath();
+      g.fillPath();
+      break;
+    case 'crit': // 十字准星（暴击校准）
+      g.strokeCircle(cx, cy, r * 0.58);
+      g.lineBetween(cx - r * 0.88, cy, cx - r * 0.34, cy);
+      g.lineBetween(cx + r * 0.34, cy, cx + r * 0.88, cy);
+      g.lineBetween(cx, cy - r * 0.88, cx, cy - r * 0.34);
+      g.lineBetween(cx, cy + r * 0.34, cx, cy + r * 0.88);
+      g.fillStyle(color, 1);
+      g.fillCircle(cx, cy, r * 0.16);
+      break;
+    case 'drop': // 简洁水滴（纳米吸血）
+      g.fillStyle(color, 0.92);
+      g.fillTriangle(cx, cy - r * 0.86, cx - r * 0.55, cy + r * 0.12, cx + r * 0.55, cy + r * 0.12);
+      g.fillCircle(cx, cy + r * 0.22, r * 0.55);
+      g.fillStyle(0xffffff, 0.55);
+      g.fillCircle(cx - r * 0.18, cy + r * 0.12, r * 0.13);
+      break;
+    case 'reactor': // 双环反应堆（迷你反应堆）
+      g.strokeCircle(cx, cy, r * 0.72);
+      g.lineStyle(lw * 0.8, color, 0.7);
+      g.strokeCircle(cx, cy, r * 0.42);
+      g.fillStyle(color, 1);
+      g.fillCircle(cx, cy, r * 0.22);
+      g.fillCircle(cx, cy - r * 0.72, r * 0.13);
+      g.fillCircle(cx + r * 0.62, cy + r * 0.36, r * 0.13);
+      g.fillCircle(cx - r * 0.62, cy + r * 0.36, r * 0.13);
+      break;
+    case 'plate': // 双层六边形装甲板（纳米护甲片）
+      g.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (Math.PI / 3) * i - Math.PI / 2;
+        const px = cx + Math.cos(a) * r * 0.8;
+        const py = cy + Math.sin(a) * r * 0.8;
+        if (i === 0) g.moveTo(px, py);
+        else g.lineTo(px, py);
+      }
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      g.lineStyle(lw * 0.8, color, 0.85);
+      g.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (Math.PI / 3) * i - Math.PI / 2;
+        const px = cx + Math.cos(a) * r * 0.45;
+        const py = cy + Math.sin(a) * r * 0.45;
+        if (i === 0) g.moveTo(px, py);
+        else g.lineTo(px, py);
+      }
+      g.closePath();
+      g.strokePath();
+      break;
+    case 'diamond': // 菱形准心芯片（瞄准芯片）
+      g.beginPath();
+      g.moveTo(cx, cy - r * 0.82);
+      g.lineTo(cx + r * 0.82, cy);
+      g.lineTo(cx, cy + r * 0.82);
+      g.lineTo(cx - r * 0.82, cy);
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      g.fillStyle(color, 1);
+      g.fillCircle(cx, cy, r * 0.22);
+      break;
+    case 'fan': // 三叶风扇（超频散热扇）
+      g.fillStyle(color, 0.88);
+      for (let i = 0; i < 3; i++) {
+        const a = (Math.PI * 2 / 3) * i - Math.PI / 2;
+        const px = cx + Math.cos(a) * r * 0.42;
+        const py = cy + Math.sin(a) * r * 0.42;
+        g.fillCircle(px, py, r * 0.34);
+      }
+      g.fillStyle(UI_THEME.panel, 1);
+      g.fillCircle(cx, cy, r * 0.22);
+      g.fillStyle(0xffffff, 0.9);
+      g.fillCircle(cx, cy, r * 0.1);
+      break;
+    case 'magnet': // U形磁铁（吸金磁铁）
+      g.lineStyle(lw * 2.1, color, 0.95);
+      g.beginPath();
+      g.arc(cx, cy + r * 0.08, r * 0.5, 0, Math.PI, false);
+      g.strokePath();
+      g.lineBetween(cx - r * 0.5, cy + r * 0.1, cx - r * 0.5, cy - r * 0.55);
+      g.lineBetween(cx + r * 0.5, cy + r * 0.1, cx + r * 0.5, cy - r * 0.55);
+      g.fillStyle(0xffffff, 0.95);
+      g.fillRect(cx - r * 0.65, cy - r * 0.62, r * 0.3, r * 0.24);
+      g.fillRect(cx + r * 0.35, cy - r * 0.62, r * 0.3, r * 0.24);
+      break;
+    case 'battery': // 充电电池（超级充电宝）
+      g.fillStyle(color, 0.9);
+      g.fillRect(cx - r * 0.22, cy - r * 0.85, r * 0.44, r * 0.18);
+      g.strokeRect(cx - r * 0.5, cy - r * 0.67, r * 1.0, r * 1.48);
+      g.fillRect(cx - r * 0.34, cy + r * 0.22, r * 0.68, r * 0.44);
+      g.fillRect(cx - r * 0.34, cy - r * 0.35, r * 0.68, r * 0.44);
+      break;
   }
 }
 
