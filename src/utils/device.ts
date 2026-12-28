@@ -8,7 +8,7 @@ import { GAME_HEIGHT, GAME_WIDTH } from './constants';
 let crispTextPatched = false;
 
 /**
- * 全局开启 Phaser Text 2× 超采样清晰文字渲染（不改变排版尺寸与画布像素填充率）
+ * 全局开启 Phaser Text 2× 超采样清晰文字渲染 + 小字号可读性放大（适配手机横屏与高分屏）
  */
 export function enableCrispText(): void {
   if (crispTextPatched || typeof window === 'undefined') return;
@@ -23,8 +23,22 @@ export function enableCrispText(): void {
     text: string | string[],
     style?: Phaser.Types.GameObjects.Text.TextStyle
   ): Phaser.GameObjects.Text {
-    const obj = originalText.call(this, x, y, text, style);
-    const res = style?.resolution ?? 2;
+    let nextStyle = style;
+    if (style?.fontSize) {
+      const raw = typeof style.fontSize === 'string' ? parseFloat(style.fontSize) : style.fontSize;
+      if (Number.isFinite(raw) && raw > 0) {
+        let boosted = raw;
+        if (raw <= 10) boosted = 13;
+        else if (raw <= 12) boosted = raw + 2.5;
+        else if (raw <= 15) boosted = raw + 2;
+        else if (raw <= 19) boosted = raw + 1.5;
+        if (boosted !== raw) {
+          nextStyle = { ...style, fontSize: `${Math.round(boosted)}px` };
+        }
+      }
+    }
+    const obj = originalText.call(this, x, y, text, nextStyle);
+    const res = nextStyle?.resolution ?? 2;
     obj.setResolution(res);
     return obj;
   };

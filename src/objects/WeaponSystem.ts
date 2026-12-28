@@ -1,6 +1,7 @@
 import * as Phaser from 'phaser';
-import type { EquippedWeapon, WeaponId, WeaponTag, WeaponTier } from '../types/game';
+import type { EquippedWeapon, ModuleId, WeaponId, WeaponTag, WeaponTier } from '../types/game';
 import { MAX_WEAPON_TIER, MAX_WEAPONS, PHASE1_CONFIG, TIER_COLORS, WEAPON_DEFS } from '../utils/constants';
+import { getEquipBlockReason, getModuleSalvageValue, MAX_MODULE_SLOTS } from '../utils/modules';
 
 export interface PlayerBullet {
   defId: WeaponId;
@@ -18,10 +19,11 @@ export interface PlayerBullet {
   splash: number;
   pierce: number;
   hitSet: Set<object>;
-  /** Phase 1: 导弹碎甲易伤倍率 / 掌心炮穿透溅射 / 子母微弹标记 / 无人机引用 */
+  /** Phase 1/2: 导弹碎甲易伤倍率 / 掌心炮穿透溅射 / 子母微弹标记 / 武器引用 / 过载标记 */
   shredMult?: number;
   pierceSplash?: number;
   isCluster?: boolean;
+  isOverloaded?: boolean;
   weaponRef?: EquippedWeapon;
   weaponTier?: number;
 }
@@ -71,6 +73,8 @@ export interface BeamFx {
  */
 export class WeaponSystem {
   public equipped: EquippedWeapon[] = [];
+  /** Phase 2: 玩家已拥有但尚未装配的武器模块库存 */
+  public moduleInventory: ModuleId[] = [];
   public bullets: PlayerBullet[] = [];
   public particles: Particle[] = [];
   public lightnings: LightningFx[] = [];
@@ -78,7 +82,8 @@ export class WeaponSystem {
   public beams: BeamFx[] = [];
 
   public reset(): void {
-    this.equipped = [{ defId: 'repulsor', tier: 1, cd: 0, angle: 0, kick: 0, x: 0, y: 0 }];
+    this.equipped = [{ defId: 'repulsor', tier: 1, cd: 0, angle: 0, kick: 0, x: 0, y: 0, modules: [] }];
+    this.moduleInventory = [];
     this.bullets = [];
     this.particles = [];
     this.lightnings = [];
@@ -149,7 +154,18 @@ export class WeaponSystem {
     if (!w || w.tier >= MAX_WEAPON_TIER) return false;
     const otherIdx = this.equipped.findIndex((other, j) => j !== index && other.defId === w.defId && other.tier === w.tier);
     if (otherIdx === -1) return false;
+    const other = this.equipped[otherIdx];
     w.tier = Math.min(MAX_WEAPON_TIER, w.tier + 1) as WeaponTier;
+    // 合并时保留主武器模块，副武器多余模块自动退回模块库避免丢失
+    const otherMods = other.modules ?? [];
+    if (!w.modules) w.modules = [];
+    for (const m of otherMods) {
+      if (w.modules.length < MAX_MODULE_SLOTS && !getEquipBlockReason(w, m)) {
+        w.modules.push(m);
+      } else {
+        this.moduleInventory.push(m);
+      }
+    }
     this.equipped.splice(otherIdx, 1);
     return true;
   }
@@ -164,8 +180,51 @@ export class WeaponSystem {
   public sellAt(index: number): number {
     const val = this.getSellValue(index);
     if (val <= 0) return 0;
+    const w = this.equipped[index];
+    // 回收武器时，其已装配的模块自动卸下退回库存，避免玩家误删资产
+    if (w?.modules && w.modules.length > 0) {
+      this.moduleInventory.push(...w.modules);
+      w.modules = [];
+    }
     this.equipped.splice(index, 1);
     return val;
+  }
+
+  public addModule(moduleId: ModuleId): void {
+    this.moduleInventory.push(moduleId);
+  }
+
+  public equipModule(weaponIdx: number, inventoryIdx: number, replaceSlotIdx?: number): string | null {
+    const w = this.equipped[weaponIdx];
+    const modId = this.moduleInventory[inventoryIdx];
+    if (!w || !modId) return '武器或模块不存在';
+    const block = getEquipBlockReason(w, modId, replaceSlotIdx);
+    if (block) return block;
+    if (!w.modules) w.modules = [];
+    this.moduleInventory.splice(inventoryIdx, 1);
+    if (replaceSlotIdx !== undefined && w.modules[replaceSlotIdx]) {
+      const removed = w.modules[replaceSlotIdx];
+      w.modules[replaceSlotIdx] = modId;
+      this.moduleInventory.push(removed);
+    } else {
+      w.modules.push(modId);
+    }
+    return null;
+  }
+
+  public unequipModule(weaponIdx: number, slotIdx: number): ModuleId | null {
+    const w = this.equipped[weaponIdx];
+    if (!w?.modules || !w.modules[slotIdx]) return null;
+    const [removed] = w.modules.splice(slotIdx, 1);
+    this.moduleInventory.push(removed);
+    return removed;
+  }
+
+  public salvageModule(inventoryIdx: number): number {
+    const modId = this.moduleInventory[inventoryIdx];
+    if (!modId) return 0;
+    this.moduleInventory.splice(inventoryIdx, 1);
+    return getModuleSalvageValue(modId);
   }
 
   public spawnParticles(

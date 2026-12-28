@@ -67,16 +67,16 @@ body.is-touch.in-game #mobile-hud {
 }
 
 .mb-btn {
-  min-width: 52px;
-  height: 38px;
-  padding: 0 11px;
-  background: rgba(13, 14, 16, 0.88);
-  border: 1px solid #4b505c;
+  min-width: 64px;
+  height: 46px;
+  padding: 0 15px;
+  background: rgba(13, 14, 16, 0.9);
+  border: 1.5px solid #4b505c;
   color: #f4f4f5;
   font-family: inherit;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 700;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.6px;
   cursor: pointer;
   touch-action: manipulation;
   backdrop-filter: blur(4px);

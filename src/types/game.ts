@@ -134,6 +134,44 @@ export interface WeaponDef {
   reactiveShield?: boolean;
 }
 
+export type ModuleId =
+  | 'mod_hunter'
+  | 'mod_chain'
+  | 'mod_blast'
+  | 'mod_pierce'
+  | 'mod_overload'
+  | 'mod_cryo';
+
+export type ModuleRarity = 'uncommon' | 'rare' | 'epic';
+
+export interface ModuleDef {
+  id: ModuleId;
+  name: string;
+  rarity: ModuleRarity;
+  rarityLabel: string;
+  price: number;
+  color: number;
+  hexColor: string;
+  description: string;
+  triggerCondition: string;
+  cooldownSec: number;
+  triggerLimit: string;
+  exclusiveGroup?: string;
+  synergyTags: string[];
+  compatibleTags?: WeaponTag[];
+  compatibleWeapons?: WeaponId[];
+  excludeWeapons?: WeaponId[];
+  balanceConfig: Record<string, number>;
+}
+
+export interface ModuleSynergyDef {
+  id: string;
+  name: string;
+  required: [ModuleId, ModuleId];
+  color: string;
+  description: string;
+}
+
 export interface EquippedWeapon {
   defId: WeaponId;
   tier: WeaponTier;
@@ -150,6 +188,10 @@ export interface EquippedWeapon {
   /** Phase 1: 无人机击杀过载 / 脉冲护盾周期震荡 */
   overdriveTimer?: number;
   passivePulseCd?: number;
+  /** Phase 2: 武器模块槽、模块冷却与攻击计数 */
+  modules?: ModuleId[];
+  moduleCds?: Partial<Record<ModuleId, number>>;
+  attackCount?: number;
 }
 
 export interface ItemDef {
@@ -168,10 +210,11 @@ export interface LevelUpOption {
 }
 
 export interface ShopOffer {
-  kind: 'weapon' | 'item';
+  kind: 'weapon' | 'item' | 'module';
   defId?: WeaponId;
   tier?: WeaponTier;
   item?: ItemDef;
+  moduleId?: ModuleId;
   price: number;
   locked: boolean;
   bought: boolean;

@@ -335,11 +335,11 @@ export const PHASE1_CONFIG = {
     shredTier3Mult: 1.22,
     shredTier7Mult: 1.35,
     clusterTier: 7,
-    killBlastChance: 0.32,
+    killBlastChance: 0.36,
     killBlastRadius: 102,
     killBlastDmgRatio: 0.58,
     killBlastMaxDepth: 1,
-    killBlastMaxPerSec: 8,
+    killBlastMaxPerSec: 16,
     maxExplosionDmgCap: 2200
   },
   /** 无人机召唤流 */
@@ -370,8 +370,8 @@ export const PHASE1_CONFIG = {
   bomber: {
     minWave: 4,
     triggerDist: 76,
-    fuseDuration: 0.95,
-    deathFuseDuration: 0.85,
+    fuseDuration: 0.45,
+    deathFuseDuration: 0.40,
     blastRadius: 108,
     playerDmgMult: 1.55,
     enemyFriendlyBase: 36,
@@ -384,14 +384,15 @@ export const PHASE1_CONFIG = {
     nonLightningDmgMult: 0.65,
     scanInterval: 0.12
   },
-  /** 性能护栏 */
+  /** 性能护栏（W16+ 高密度连锁优化） */
   caps: {
-    maxParticles: 420,
-    maxLightnings: 60,
-    maxBeams: 30,
-    maxSlashes: 36,
-    maxKillRings: 42,
-    maxFloatTexts: 72
+    maxParticles: 260,
+    maxLightnings: 36,
+    maxBeams: 24,
+    maxSlashes: 24,
+    maxKillRings: 24,
+    maxFloatTexts: 42,
+    maxNewFloatTextsPerFrame: 6
   }
 } as const;
 

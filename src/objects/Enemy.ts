@@ -76,6 +76,8 @@ export interface EnemySpawnOptions {
   outHpMult?: number;
   outDmgMult?: number;
   outSpeedMult?: number;
+  /** 边界惩罚怪掉落倍率（防止玩家在边界外刷爆齿轮经验合成金武） */
+  rewardMult?: number;
 }
 
 /**
@@ -119,10 +121,12 @@ export class Enemy {
   private skillGcd = 1.1;
   private stunTimer = 0;
 
-  // Phase 1: 异常状态与机制怪状态
+  // Phase 1/2: 异常状态与机制怪状态
   public shockTimer = 0;
   public shredTimer = 0;
   public shredMult = 1;
+  public slowTimer = 0;
+  public slowMult = 1;
   public auraShielded = false;
   public fuseState: 'none' | 'arming' | 'exploded' = 'none';
   public fuseTimer = 0;
@@ -230,8 +234,9 @@ export class Enemy {
     this.hp = this.maxHp;
     this.speed = Math.round(cfg.speed * speedGrowth * Math.min(diff.speedMult, 1.16) * outSpeedMult);
     this.dmg = Math.round((cfg.dmg + Math.floor((wave - 1) * 1.15)) * diff.dmgMult * outDmgMult);
-    this.gears = cfg.gears;
-    this.xp = cfg.xp;
+    const rewardMult = options?.rewardMult ?? 1;
+    this.gears = rewardMult <= 0 ? 0 : Math.max(0, Math.round(cfg.gears * rewardMult));
+    this.xp = rewardMult <= 0 ? 0 : Math.max(0, Math.round(cfg.xp * rewardMult));
     this.color = cfg.color;
     this.eyeColor = cfg.eye;
     this.shootCd = cfg.cd;
@@ -245,6 +250,14 @@ export class Enemy {
   public applyShred(seconds: number, mult: number): void {
     this.shredTimer = Math.max(this.shredTimer, seconds);
     this.shredMult = Math.max(this.shredMult, mult);
+  }
+
+  public applySlow(seconds: number, mult: number): void {
+    const effectiveMult = this.type === 'boss' ? Math.max(mult, 0.82) : clamp(mult, 0.45, 1);
+    if (this.slowTimer <= 0 || effectiveMult < this.slowMult) {
+      this.slowMult = effectiveMult;
+    }
+    this.slowTimer = Math.max(this.slowTimer, seconds);
   }
 
   public triggerBomberFuse(duration: number, isDeathFuse = false): void {
@@ -413,6 +426,10 @@ export class Enemy {
     if (this.flash > 0) this.flash = Math.max(0, this.flash - dt);
     if (this.squash > 0) this.squash = Math.max(0, this.squash - dt * FEEL_CONFIG.visual.squashDecay);
     if (this.shockTimer > 0) this.shockTimer = Math.max(0, this.shockTimer - dt);
+    if (this.slowTimer > 0) {
+      this.slowTimer = Math.max(0, this.slowTimer - dt);
+      if (this.slowTimer <= 0) this.slowMult = 1;
+    }
     if (this.shredTimer > 0) {
       this.shredTimer = Math.max(0, this.shredTimer - dt);
       if (this.shredTimer <= 0) this.shredMult = 1;
@@ -500,18 +517,20 @@ export class Enemy {
         this.triggerBomberFuse(PHASE1_CONFIG.bomber.fuseDuration, false);
       }
       if (this.fuseState === 'arming') {
-        this.x += ((dx / dist) * this.speed * 0.28 + this.vx) * dt;
-        this.y += ((dy / dist) * this.speed * 0.28 + this.vy) * dt;
+        const slowS = this.slowTimer > 0 ? this.slowMult : 1;
+        this.x += ((dx / dist) * this.speed * 0.28 * slowS + this.vx) * dt;
+        this.y += ((dy / dist) * this.speed * 0.28 * slowS + this.vy) * dt;
         return;
       }
     }
 
     // 常规移动（护盾支援怪尽量保持中后排距离）
-    const moveScale = this.type === 'shooter' && dist < 240
+    const slowScale = this.slowTimer > 0 ? this.slowMult : 1;
+    const moveScale = (this.type === 'shooter' && dist < 240
       ? 0.25
       : this.type === 'shielder' && dist < 195
         ? 0.2
-        : 1;
+        : 1) * slowScale;
     this.x += ((dx / dist) * this.speed * moveScale + this.vx) * dt;
     this.y += ((dy / dist) * this.speed * moveScale + this.vy) * dt;
 

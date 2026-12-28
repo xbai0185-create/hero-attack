@@ -535,7 +535,14 @@ export function resetBestWave(): void {
  * 中英文混排按像素宽度自动换行（解决 Phaser 默认 wordWrap 只按空格换行导致中文溢出卡片）
  */
 export function wrapCjkText(text: string, maxWidthPx: number, fontSize: number): string {
-  const safeWidth = Math.max(fontSize, maxWidthPx * 0.94);
+  // 与 device.ts 中 enableCrispText() 的全局字号放大倍率保持一致，防止放大后文字溢出卡片
+  let effSize = fontSize;
+  if (fontSize <= 10) effSize = 13;
+  else if (fontSize <= 12) effSize = Math.round(fontSize + 2.5);
+  else if (fontSize <= 15) effSize = Math.round(fontSize + 2);
+  else if (fontSize <= 19) effSize = Math.round(fontSize + 1.5);
+
+  const safeWidth = Math.max(effSize, maxWidthPx * 0.92);
   const paragraphs = text.split('\n');
   const wrapped: string[] = [];
 
@@ -543,7 +550,7 @@ export function wrapCjkText(text: string, maxWidthPx: number, fontSize: number):
     let line = '';
     let width = 0;
     for (const ch of para) {
-      const charW = ch.charCodeAt(0) > 127 ? fontSize * 1.02 : fontSize * 0.56;
+      const charW = ch.charCodeAt(0) > 127 ? effSize * 1.04 : effSize * 0.58;
       if (line.length > 0 && width + charW > safeWidth) {
         wrapped.push(line);
         line = ch;

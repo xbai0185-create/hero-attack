@@ -18,11 +18,24 @@ import type {
   GameOverData,
   GameSettings,
   ItemDetailPayload,
+  ModuleId,
   ShopOffer,
   WeaponId,
   WeaponTier
 } from '../types/game';
 import { sound } from '../utils/audio';
+import {
+  getActiveSynergiesForWeapon,
+  getEquipBlockReason,
+  getModuleCompatibilityText,
+  getModuleSalvageValue,
+  getModuleShopPrice,
+  getRandomModuleId,
+  getSynergyPreview,
+  hasModule,
+  MAX_MODULE_SLOTS,
+  MODULE_DEFS
+} from '../utils/modules';
 import {
   applyQualityMode,
   applyResponsiveCamera,
@@ -161,6 +174,7 @@ export class GameScene extends Phaser.Scene {
   private shielderScanCd = 0;
   private killBlastWindowTimer = 0;
   private killBlastCountInWindow = 0;
+  private frameFloatTextCount = 0;
   private camX = -GAME_WIDTH / 2;
   private camY = -GAME_HEIGHT / 2;
   private pickedUpgrades: Array<{ name: string; desc: string; tier: WeaponTier }> = [];
@@ -988,12 +1002,15 @@ export class GameScene extends Phaser.Scene {
     const outHpMult = outDist > 0 ? Math.min(5.0, 1.3 + outDist / 240) : 1;
     const outDmgMult = outDist > 0 ? Math.min(2.6, 1.25 + outDist / 460) : 1;
     const outSpeedMult = outDist > 0 ? Math.min(1.45, 1.1 + outDist / 1100) : 1;
+    // 越界惩罚怪不掉落齿轮与经验，防止玩家卡边界外刷资源连锁合成高阶金武
+    const rewardMult = outDist > 0 ? 0 : 1;
 
     this.enemies.push(new Enemy(kind, x, y, enemyWave, this.devConfig.enemyHpMult, {
       diff: this.difficulty,
       outHpMult,
       outDmgMult,
-      outSpeedMult
+      outSpeedMult,
+      rewardMult
     }));
   }
 
@@ -1020,6 +1037,9 @@ export class GameScene extends Phaser.Scene {
   }
 
   private spawnText(x: number, y: number, txt: string, color: string = UI_THEME.textPrimary, size = 16, pop = false): void {
+    // 高密度连锁时限制单帧新建 Phaser.Text 数量，防止 WebGL 纹理重建掉帧
+    if (!pop && this.frameFloatTextCount >= PHASE1_CONFIG.caps.maxNewFloatTextsPerFrame) return;
+    this.frameFloatTextCount += 1;
     if (this.floatTexts.length >= PHASE1_CONFIG.caps.maxFloatTexts) {
       const oldest = this.floatTexts.shift();
       oldest?.obj.destroy();
@@ -1149,8 +1169,59 @@ export class GameScene extends Phaser.Scene {
   ): void {
     if (e.hp <= 0) return;
     const isLightning = Boolean(opts?.isLightning);
+    const chainDepth = opts?.chainDepth ?? 0;
+    const wepRef = opts?.weaponRef;
     const wasShieldProtected = e.type !== 'boss' && (e.auraShielded || e.type === 'shielder');
     const actualDmg = e.applyHit(rawDmg, knockX, knockY, { isLightning });
+
+    // Phase 2 · 极寒减速阀：命中减速（Boss 抗性已在 Enemy.applySlow 内生效）
+    if (wepRef && hasModule(wepRef, 'mod_cryo') && e.hp > 0) {
+      const cryoCfg = MODULE_DEFS.mod_cryo.balanceConfig;
+      e.applySlow(cryoCfg.duration, e.type === 'boss' ? cryoCfg.bossSlowMult : cryoCfg.slowMult);
+    }
+
+    // Phase 2 · 电弧导流器：直接命中时触发小型闪电链（冷却 0.8s，不递归）
+    if (
+      wepRef &&
+      hasModule(wepRef, 'mod_chain') &&
+      chainDepth < 1 &&
+      e.hp > 0
+    ) {
+      if (!wepRef.moduleCds) wepRef.moduleCds = {};
+      if ((wepRef.moduleCds.mod_chain ?? 0) <= 0) {
+        const modCfg = MODULE_DEFS.mod_chain.balanceConfig;
+        wepRef.moduleCds.mod_chain = MODULE_DEFS.mod_chain.cooldownSec;
+        const maxR = modCfg.jumpRange;
+        const maxR2 = maxR * maxR;
+        const visited = new Set<Enemy>([e]);
+        let currX = e.x;
+        let currY = e.y;
+        let modArcDmg = Math.max(1, Math.round(rawDmg * modCfg.dmgRatio));
+        for (let jump = 0; jump < modCfg.maxJumps; jump++) {
+          let next: Enemy | null = null;
+          let bestD2 = maxR2;
+          for (let i = 0; i < this.enemies.length; i++) {
+            const other = this.enemies[i];
+            if (other.hp <= 0 || other.spawnWarn > 0 || visited.has(other)) continue;
+            const ox = other.x - currX;
+            const oy = other.y - currY;
+            const d2 = ox * ox + oy * oy;
+            if (d2 < bestD2) { bestD2 = d2; next = other; }
+          }
+          if (!next) break;
+          visited.add(next);
+          this.weaponSys.lightnings.push({ x1: currX, y1: currY, x2: next.x, y2: next.y, life: 0.14 });
+          next.applyShock(modCfg.shockDuration);
+          this.damageEnemy(
+            next, modArcDmg, false, 0, 0, next.x, next.y, UI_THEME.accentYellow,
+            { isLightning: true, chainDepth: chainDepth + 1 }
+          );
+          currX = next.x;
+          currY = next.y;
+          modArcDmg = Math.max(1, Math.round(modArcDmg * 0.8));
+        }
+      }
+    }
 
     const ang = knockX !== 0 || knockY !== 0 ? Math.atan2(knockY, knockX) : null;
     this.weaponSys.spawnParticles(
@@ -1204,6 +1275,10 @@ export class GameScene extends Phaser.Scene {
       if (isBoss) {
         this.bossPylons = this.bossPylons.filter(p => p.owner !== e);
         this.bossLasers = this.bossLasers.filter(l => l.owner !== e);
+        // Phase 2 · Boss 奖励：必掉 1 个随机武器模块存入模块库
+        const dropModId = getRandomModuleId(this.wave);
+        this.weaponSys.addModule(dropModId);
+        this.spawnText(e.x, e.y - e.r - 32, `获得模块：${MODULE_DEFS[dropModId].name}`, MODULE_DEFS[dropModId].hexColor, 18, true);
       }
 
       // 自爆电容怪死亡：先进入短暂预警再爆炸，确保玩家能躲避并可利用其炸怪
@@ -1216,21 +1291,84 @@ export class GameScene extends Phaser.Scene {
         opts.weaponRef.overdriveTimer = PHASE1_CONFIG.drone.overdriveDuration;
       }
 
-      const chainDepth = opts?.chainDepth ?? 0;
+      // Phase 2 · 爆裂聚能芯：击杀触发有限范围爆破（冷却 0.45s，共享连锁深度与每秒预算）
+      if (
+        !isBoss &&
+        wepRef &&
+        hasModule(wepRef, 'mod_blast') &&
+        chainDepth < 1 &&
+        this.killBlastCountInWindow < PHASE1_CONFIG.blast.killBlastMaxPerSec
+      ) {
+        if (!wepRef.moduleCds) wepRef.moduleCds = {};
+        if ((wepRef.moduleCds.mod_blast ?? 0) <= 0) {
+          wepRef.moduleCds.mod_blast = MODULE_DEFS.mod_blast.cooldownSec;
+          this.killBlastCountInWindow += 1;
+          const bCfg = MODULE_DEFS.mod_blast.balanceConfig;
+          const hasArcSyn = hasModule(wepRef, 'mod_chain');
+          const rMod = bCfg.radius;
+          const baseModDmg = Math.min(
+            PHASE1_CONFIG.blast.maxExplosionDmgCap,
+            Math.max(12, Math.round(actualDmg * bCfg.dmgRatio))
+          );
+          this.killRings.push({
+            x: e.x, y: e.y, rStart: 10, rEnd: rMod,
+            life: 0.19, maxLife: 0.19, color: hasArcSyn ? 0xfacc15 : 0xf97316, lineW: 2.5, alpha: 0.72
+          });
+          for (let i = 0; i < this.enemies.length; i++) {
+            const other = this.enemies[i];
+            if (other === e || other.hp <= 0 || other.spawnWarn > 0) continue;
+            const ox = other.x - e.x;
+            const oy = other.y - e.y;
+            const hitR = rMod + other.r;
+            if (ox * ox + oy * oy <= hitR * hitR) {
+              const d = Math.hypot(ox, oy) || 1;
+              let finalDmg = baseModDmg;
+              if (hasArcSyn && other.shockTimer > 0) {
+                finalDmg = Math.round(finalDmg * bCfg.synergyShockBonus);
+                other.applyShock(other.shockTimer + bCfg.synergyShockExtend);
+              }
+              this.damageEnemy(
+                other, finalDmg, false,
+                (ox / d) * FEEL_CONFIG.knockback.splash * 0.55,
+                (oy / d) * FEEL_CONFIG.knockback.splash * 0.55,
+                other.x, other.y, hasArcSyn ? UI_THEME.accentYellow : UI_THEME.accentOrange,
+                { isExplosion: true, chainDepth: chainDepth + 1 }
+              );
+            }
+          }
+        }
+      }
 
-      // Phase 1 · 电弧法杖 IV 阶质变：击杀后二次传导至附近未死目标（深度上限 1，防止无限递归）
+      // Phase 1 · 电弧法杖 IV 阶质变：击杀后二次传导至附近最多 2 个未死目标（O(N) 平方距离扫描，无 filter/sort 分配）
       if (
         isLightning &&
         (opts?.weaponTier ?? 1) >= PHASE1_CONFIG.arc.deathChainTier &&
         chainDepth < 1
       ) {
-        const candidates = this.enemies
-          .filter(other => other !== e && other.hp > 0 && other.spawnWarn <= 0 && Math.hypot(other.x - e.x, other.y - e.y) <= PHASE1_CONFIG.arc.deathChainRadius)
-          .sort((a, b) => Math.hypot(a.x - e.x, a.y - e.y) - Math.hypot(b.x - e.x, b.y - e.y))
-          .slice(0, PHASE1_CONFIG.arc.deathChainTargets);
+        const maxR = PHASE1_CONFIG.arc.deathChainRadius;
+        const maxR2 = maxR * maxR;
+        let t1: Enemy | null = null;
+        let d1 = maxR2;
+        let t2: Enemy | null = null;
+        let d2 = maxR2;
+        for (let i = 0; i < this.enemies.length; i++) {
+          const other = this.enemies[i];
+          if (other === e || other.hp <= 0 || other.spawnWarn > 0) continue;
+          const ox = other.x - e.x;
+          const oy = other.y - e.y;
+          const dSq = ox * ox + oy * oy;
+          if (dSq > maxR2) continue;
+          if (dSq < d1) {
+            t2 = t1; d2 = d1;
+            t1 = other; d1 = dSq;
+          } else if (dSq < d2) {
+            t2 = other; d2 = dSq;
+          }
+        }
         const deathArcDmg = Math.max(1, Math.round(rawDmg * PHASE1_CONFIG.arc.deathChainDmgRatio));
-        for (const t of candidates) {
-          this.weaponSys.lightnings.push({ x1: e.x, y1: e.y, x2: t.x, y2: t.y, life: 0.18 });
+        const targets = t2 ? [t1!, t2] : t1 ? [t1] : [];
+        for (const t of targets) {
+          this.weaponSys.lightnings.push({ x1: e.x, y1: e.y, x2: t.x, y2: t.y, life: 0.16 });
           t.applyShock(PHASE1_CONFIG.arc.shockDuration);
           this.damageEnemy(
             t, deathArcDmg, false, 0, 0, t.x, t.y, UI_THEME.accentYellow,
@@ -1259,14 +1397,18 @@ export class GameScene extends Phaser.Scene {
           x: e.x, y: e.y, rStart: 12, rEnd: rBlast,
           life: 0.2, maxLife: 0.2, color: UI_THEME.accentOrange, lineW: 2.5, alpha: 0.65
         });
-        for (const other of this.enemies) {
+        for (let i = 0; i < this.enemies.length; i++) {
+          const other = this.enemies[i];
           if (other === e || other.hp <= 0 || other.spawnWarn > 0) continue;
-          if (Math.hypot(other.x - e.x, other.y - e.y) <= rBlast + other.r) {
-            const a = Math.atan2(other.y - e.y, other.x - e.x);
+          const ox = other.x - e.x;
+          const oy = other.y - e.y;
+          const hitR = rBlast + other.r;
+          if (ox * ox + oy * oy <= hitR * hitR) {
+            const d = Math.hypot(ox, oy) || 1;
             this.damageEnemy(
               other, blastDmg, false,
-              Math.cos(a) * FEEL_CONFIG.knockback.splash * 0.65,
-              Math.sin(a) * FEEL_CONFIG.knockback.splash * 0.65,
+              (ox / d) * FEEL_CONFIG.knockback.splash * 0.65,
+              (oy / d) * FEEL_CONFIG.knockback.splash * 0.65,
               other.x, other.y, UI_THEME.accentOrange,
               { isExplosion: true, chainDepth: chainDepth + 1 }
             );
@@ -1274,10 +1416,11 @@ export class GameScene extends Phaser.Scene {
         }
       }
 
+      // 次级连锁击杀减少粒子发射，降低 W16+ 掉帧
       this.weaponSys.spawnParticles(
         e.x, e.y,
         isBoss ? UI_THEME.accentYellow : UI_THEME.accentOrange,
-        isBoss ? FEEL_CONFIG.particles.bossKillCount : FEEL_CONFIG.particles.killCount,
+        isBoss ? FEEL_CONFIG.particles.bossKillCount : chainDepth >= 1 ? 5 : FEEL_CONFIG.particles.killCount,
         isBoss ? FEEL_CONFIG.particles.boomSpeed : 185
       );
       // 极轻量的击杀细环反馈
@@ -1301,14 +1444,17 @@ export class GameScene extends Phaser.Scene {
         this.triggerHitStop(FEEL_CONFIG.hitStop.killMs);
       }
 
-      const dropCount = isBoss ? 12 : Math.max(1, Math.min(4, e.gears));
-      const each = Math.max(1, Math.round(e.gears / dropCount));
-      for (let i = 0; i < dropCount; i++) {
-        const a = Math.random() * Math.PI * 2;
-        this.pickups.push(new Pickup('gear', e.x + Math.cos(a) * 14, e.y + Math.sin(a) * 14, each, i === 0 ? e.xp : 0));
-      }
-      if (Math.random() < 0.05 + this.player.stats.luck * 0.0025) {
-        this.pickups.push(new Pickup('heal', e.x, e.y, 10, 0));
+      // 边界外惩罚怪（gears=0 且 xp=0）不生成掉落物，防止边界外刷齿轮与经验合成金武
+      if (e.gears > 0 || e.xp > 0) {
+        const dropCount = isBoss ? 12 : Math.max(1, Math.min(4, e.gears));
+        const each = Math.max(1, Math.round(e.gears / dropCount));
+        for (let i = 0; i < dropCount; i++) {
+          const a = Math.random() * Math.PI * 2;
+          this.pickups.push(new Pickup('gear', e.x + Math.cos(a) * 14, e.y + Math.sin(a) * 14, each, i === 0 ? e.xp : 0));
+        }
+        if (Math.random() < 0.05 + this.player.stats.luck * 0.0025) {
+          this.pickups.push(new Pickup('heal', e.x, e.y, 10, 0));
+        }
       }
     }
   }
@@ -1409,6 +1555,7 @@ export class GameScene extends Phaser.Scene {
   public update(_time: number, delta: number): void {
     const dt = Math.min(MAX_DT, delta / 1000);
     this.animT += dt;
+    this.frameFloatTextCount = 0;
 
     syncHudState(this.mode, this.settings.muted, this.training);
 
@@ -2090,6 +2237,14 @@ export class GameScene extends Phaser.Scene {
       if (w.overdriveTimer && w.overdriveTimer > 0) {
         w.overdriveTimer = Math.max(0, w.overdriveTimer - dt);
       }
+      if (w.moduleCds) {
+        if (w.moduleCds.mod_chain && w.moduleCds.mod_chain > 0) {
+          w.moduleCds.mod_chain = Math.max(0, w.moduleCds.mod_chain - dt);
+        }
+        if (w.moduleCds.mod_blast && w.moduleCds.mod_blast > 0) {
+          w.moduleCds.mod_blast = Math.max(0, w.moduleCds.mod_blast - dt);
+        }
+      }
       w.cd -= dt;
 
       // 脉冲护盾：平时绕体防御 + 受击反震；III 阶起周期自动释放震荡环
@@ -2110,8 +2265,13 @@ export class GameScene extends Phaser.Scene {
       let bestD = def.range;
       let lowestHp = Infinity;
 
-      // Phase 1: 无人机目标搜索节流 + 可读目标连线坐标缓存
+      // Phase 1/2: 无人机或装配猎杀校准器的武器优先锁定低血量目标
       const isDrone = Boolean(def.drone);
+      const hasHunter = hasModule(w, 'mod_hunter');
+      const hasCryo = hasModule(w, 'mod_cryo');
+      const hasPierceMod = hasModule(w, 'mod_pierce');
+      const hasOverloadMod = hasModule(w, 'mod_overload');
+      const prioritizeLowHp = isDrone || hasHunter;
       if (isDrone) {
         w.droneScanCd = (w.droneScanCd ?? 0) - dt;
       }
@@ -2119,7 +2279,7 @@ export class GameScene extends Phaser.Scene {
         if (e.hp <= 0 || e.spawnWarn > 0) continue;
         const d = Math.hypot(e.x - w.x, e.y - w.y);
         if (d >= def.range) continue;
-        if (isDrone) {
+        if (prioritizeLowHp) {
           if (e.hp < lowestHp) { lowestHp = e.hp; targetEnemy = e; }
         } else if (d < bestD) {
           bestD = d; targetEnemy = e;
@@ -2148,13 +2308,43 @@ export class GameScene extends Phaser.Scene {
 
       w.angle = Math.atan2(ty - w.y, tx - w.x);
       if (w.cd > 0) return;
+
+      // Phase 2 · 过载电容：每第 4 次攻击触发过载爆发，随后冷却增加
+      let isOverloaded = false;
+      let overloadCdMult = 1;
+      if (hasOverloadMod) {
+        const oCfg = MODULE_DEFS.mod_overload.balanceConfig;
+        w.attackCount = (w.attackCount ?? 0) + 1;
+        if (w.attackCount % oCfg.everyN === 0) {
+          isOverloaded = true;
+          overloadCdMult = hasPierceMod ? oCfg.synergyCooldownPenalty : oCfg.cooldownPenalty;
+        }
+      }
+
       const localAtkMult = atkMult * (isDrone && (w.overdriveTimer ?? 0) > 0 ? PHASE1_CONFIG.drone.overdriveAtkMult : 1);
-      w.cd = def.cooldown / localAtkMult;
-      w.kick = 1;
+      w.cd = (def.cooldown / localAtkMult) * overloadCdMult;
+      w.kick = isOverloaded ? 1.4 : 1;
 
       const isCrit = Math.random() * 100 < this.player.stats.crit;
       const staffMult = def.isStaff && !this.isCurrentHeroMage() ? 0.6 : 1;
       let dmg = Math.max(1, Math.round(def.baseDmg * TIER_MULT[w.tier] * dmgMult * staffMult * (isCrit ? 1.85 : 1)));
+
+      if (isOverloaded) {
+        dmg = Math.round(dmg * MODULE_DEFS.mod_overload.balanceConfig.dmgMult);
+      }
+
+      // Phase 2 · 猎杀校准器（+极寒猎杀协同）
+      if (hasHunter && targetEnemy) {
+        const hCfg = MODULE_DEFS.mod_hunter.balanceConfig;
+        const hpRatio = targetEnemy.hp / Math.max(1, targetEnemy.maxHp);
+        const thresh = hasCryo ? hCfg.synergyHpThreshold : hCfg.hpThreshold;
+        if (hpRatio <= thresh) {
+          dmg = Math.round(dmg * hCfg.dmgMult);
+        }
+        if (hasCryo && targetEnemy.slowTimer > 0) {
+          dmg = Math.round(dmg * hCfg.synergySlowBonus);
+        }
+      }
 
       // Phase 1 · 无人机 III/VII 阶质变：对低血量目标触发补刀斩杀增伤
       if (isDrone && targetEnemy && w.tier >= PHASE1_CONFIG.drone.executeTier) {
@@ -2178,7 +2368,7 @@ export class GameScene extends Phaser.Scene {
             life: 0.22, maxLife: 0.22, color: def.color, lineW: 3, alpha: 0.6
           });
         }
-        this.weaponSys.slashes.push({ x: isRadial ? this.player.x : w.x, y: isRadial ? this.player.y : w.y, angle: w.angle, range: rangeScaled * 0.9, life: 0.18, maxLife: 0.18, color: def.color });
+        this.weaponSys.slashes.push({ x: isRadial ? this.player.x : w.x, y: isRadial ? this.player.y : w.y, angle: w.angle, range: rangeScaled * 0.9, life: 0.18, maxLife: 0.18, color: isOverloaded ? 0xc084fc : def.color });
         const kb = (def.knockback ?? FEEL_CONFIG.knockback.melee) * (tags['震荡'] >= 2 ? 1.35 : 1);
         let hitAny = false;
         for (const e of this.enemies) {
@@ -2194,8 +2384,8 @@ export class GameScene extends Phaser.Scene {
                 e, dmg, isCrit,
                 Math.cos(aTo) * kb, Math.sin(aTo) * kb,
                 e.x - Math.cos(aTo) * e.r * 0.7, e.y - Math.sin(aTo) * e.r * 0.7,
-                def.color,
-                isRadial ? { isLightning: true, isExplosion: true, weaponTier: w.tier } : undefined
+                isOverloaded ? 0xc084fc : def.color,
+                { isLightning: isRadial, isExplosion: isRadial, weaponRef: w, weaponTier: w.tier }
               );
             }
           }
@@ -2220,11 +2410,11 @@ export class GameScene extends Phaser.Scene {
         const startY = w.y + dirY * 14;
         const endX = w.x + dirX * beamLen;
         const endY = w.y + dirY * beamLen;
-        const beamW = 5 + Math.min(8, (w.tier - 1) * 0.9);
+        const beamW = (5 + Math.min(8, (w.tier - 1) * 0.9)) * (isOverloaded ? 1.45 : 1);
         const hitPad = beamW * 0.65;
         this.weaponSys.beams.push({
           x1: startX, y1: startY, x2: endX, y2: endY,
-          width: beamW, color: def.color, life: 0.14, maxLife: 0.14
+          width: beamW, color: isOverloaded ? 0xc084fc : def.color, life: 0.14, maxLife: 0.14
         });
         sound.laser();
         for (const e of this.enemies) {
@@ -2233,7 +2423,7 @@ export class GameScene extends Phaser.Scene {
           const cx = startX + dirX * proj;
           const cy = startY + dirY * proj;
           if (Math.hypot(e.x - cx, e.y - cy) <= e.r + hitPad) {
-            this.damageEnemy(e, dmg, isCrit, dirX * 26, dirY * 26, cx, cy, def.color);
+            this.damageEnemy(e, dmg, isCrit, dirX * 26, dirY * 26, cx, cy, isOverloaded ? 0xc084fc : def.color, { weaponRef: w, weaponTier: w.tier });
           }
         }
         for (const py of this.bossPylons) {
@@ -2266,8 +2456,8 @@ export class GameScene extends Phaser.Scene {
             curr, chainDmg, isCrit,
             Math.cos(a) * FEEL_CONFIG.knockback.arc,
             Math.sin(a) * FEEL_CONFIG.knockback.arc,
-            curr.x, curr.y, UI_THEME.accentYellow,
-            { isLightning: true, weaponTier: w.tier, chainDepth: 0 }
+            curr.x, curr.y, isOverloaded ? 0xc084fc : UI_THEME.accentYellow,
+            { isLightning: true, weaponRef: w, weaponTier: w.tier, chainDepth: 0 }
           );
           prevX = curr.x;
           prevY = curr.y;
@@ -2294,8 +2484,12 @@ export class GameScene extends Phaser.Scene {
           : w.defId === 'drone' && w.tier >= 3
             ? 1
             : 0;
+      const modPierceAdd = hasPierceMod
+        ? MODULE_DEFS.mod_pierce.balanceConfig.pierceAdd + (isOverloaded ? MODULE_DEFS.mod_overload.balanceConfig.synergyPierceAdd : 0)
+        : 0;
+      const bulletDmg = hasPierceMod ? Math.round(dmg * MODULE_DEFS.mod_pierce.balanceConfig.dmgMult) : dmg;
       const splashScaled = def.splash ? Math.round(def.splash * (1 + (w.tier - 1) * 0.14) * blastBonus) : 0;
-      const bulletR = w.defId === 'grenade' ? 9 : w.defId === 'missile' ? 8 : w.defId === 'railgun' ? 7 : w.defId === 'drone' ? 4.5 : 6;
+      const bulletR = (w.defId === 'grenade' ? 9 : w.defId === 'missile' ? 8 : w.defId === 'railgun' ? 7 : w.defId === 'drone' ? 4.5 : 6) * (isOverloaded ? 1.28 : 1);
       const shredMult = w.defId === 'missile' && w.tier >= 3
         ? (w.tier >= 7 ? PHASE1_CONFIG.blast.shredTier7Mult : PHASE1_CONFIG.blast.shredTier3Mult)
         : undefined;
@@ -2313,19 +2507,20 @@ export class GameScene extends Phaser.Scene {
           y: w.y,
           vx: Math.cos(sa) * def.speed,
           vy: Math.sin(sa) * def.speed,
-          dmg,
+          dmg: bulletDmg,
           isCrit,
-          color: def.color,
-          hexColor: def.hexColor,
+          color: isOverloaded ? 0xc084fc : def.color,
+          hexColor: isOverloaded ? '#c084fc' : def.hexColor,
           r: bulletR,
           life: w.defId === 'railgun' ? 1.0 : 1.5,
           homing: w.defId === 'missile',
           splash: splashScaled,
-          pierce: basePierce + (def.tags.includes('穿透') ? pierceBonus : 0),
+          pierce: basePierce + modPierceAdd + (def.tags.includes('穿透') ? pierceBonus : 0),
           hitSet: new Set(),
           shredMult,
           pierceSplash,
-          weaponRef: isDrone ? w : undefined,
+          isOverloaded,
+          weaponRef: w,
           weaponTier: w.tier
         });
       }
@@ -2339,7 +2534,7 @@ export class GameScene extends Phaser.Scene {
           y: w.y,
           vx: Math.cos(subA) * def.speed * 1.12,
           vy: Math.sin(subA) * def.speed * 1.12,
-          dmg: Math.max(1, Math.round(dmg * 0.6)),
+          dmg: Math.max(1, Math.round(bulletDmg * 0.6)),
           isCrit: false,
           color: 0xfbbf24,
           hexColor: '#fbbf24',
@@ -2466,11 +2661,14 @@ export class GameScene extends Phaser.Scene {
       b.life -= dt;
       if (b.homing && this.enemies.length > 0) {
         let best: Enemy | null = null;
-        let bd = 440;
-        for (const e of this.enemies) {
+        let bd2 = 440 * 440;
+        for (let i = 0; i < this.enemies.length; i++) {
+          const e = this.enemies[i];
           if (e.hp <= 0) continue;
-          const d = Math.hypot(e.x - b.x, e.y - b.y);
-          if (d < bd) { bd = d; best = e; }
+          const dx = e.x - b.x;
+          const dy = e.y - b.y;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < bd2) { bd2 = d2; best = e; }
         }
         if (best) {
           const desired = Math.atan2(best.y - b.y, best.x - b.x);
@@ -2481,14 +2679,20 @@ export class GameScene extends Phaser.Scene {
       }
       b.x += b.vx * dt;
       b.y += b.vy * dt;
-      if (Math.hypot(b.x - this.player.x, b.y - this.player.y) > 950) {
+      const pDx = b.x - this.player.x;
+      const pDy = b.y - this.player.y;
+      if (pDx * pDx + pDy * pDy > 950 * 950) {
         b.life = 0;
         continue;
       }
 
-      for (const e of this.enemies) {
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
         if (e.hp <= 0 || b.life <= 0 || b.hitSet.has(e) || e.spawnWarn > 0) continue;
-        if (Math.hypot(e.x - b.x, e.y - b.y) < e.r + b.r) {
+        const dx = e.x - b.x;
+        const dy = e.y - b.y;
+        const hitR = e.r + b.r;
+        if (dx * dx + dy * dy < hitR * hitR) {
           b.hitSet.add(e);
           if (b.splash > 0) {
             sound.boom();
@@ -2498,16 +2702,21 @@ export class GameScene extends Phaser.Scene {
               x: b.x, y: b.y, rStart: 14, rEnd: b.splash,
               life: 0.22, maxLife: 0.22, color: b.isCluster ? 0xfbbf24 : UI_THEME.accentOrange, lineW: 3, alpha: 0.72
             });
-            for (const e2 of this.enemies) {
-              if (e2.hp > 0 && Math.hypot(e2.x - b.x, e2.y - b.y) <= b.splash + e2.r) {
-                const a = Math.atan2(e2.y - b.y, e2.x - b.x);
+            for (let j = 0; j < this.enemies.length; j++) {
+              const e2 = this.enemies[j];
+              if (e2.hp <= 0) continue;
+              const sx = e2.x - b.x;
+              const sy = e2.y - b.y;
+              const sr = b.splash + e2.r;
+              if (sx * sx + sy * sy <= sr * sr) {
+                const sd = Math.hypot(sx, sy) || 1;
                 if (b.shredMult) e2.applyShred(PHASE1_CONFIG.blast.shredDuration, b.shredMult);
                 this.damageEnemy(
                   e2, b.dmg, b.isCrit,
-                  Math.cos(a) * FEEL_CONFIG.knockback.splash,
-                  Math.sin(a) * FEEL_CONFIG.knockback.splash,
+                  (sx / sd) * FEEL_CONFIG.knockback.splash,
+                  (sy / sd) * FEEL_CONFIG.knockback.splash,
                   b.x, b.y, UI_THEME.accentOrange,
-                  { isExplosion: true, chainDepth: b.isCluster ? 1 : 0, weaponTier: b.weaponTier }
+                  { isExplosion: true, chainDepth: b.isCluster ? 1 : 0, weaponRef: b.isCluster ? undefined : b.weaponRef, weaponTier: b.weaponTier }
                 );
               }
             }
@@ -2520,7 +2729,7 @@ export class GameScene extends Phaser.Scene {
               Math.cos(a) * FEEL_CONFIG.knockback.bullet,
               Math.sin(a) * FEEL_CONFIG.knockback.bullet,
               b.x, b.y, b.color,
-              isDroneShot ? { isDrone: true, weaponRef: b.weaponRef, weaponTier: b.weaponTier } : undefined
+              { isDrone: isDroneShot, weaponRef: b.weaponRef, weaponTier: b.weaponTier }
             );
             // Phase 1 · 掌心激光炮 III 阶质变：穿透时迸裂小范围能量溅射
             if (b.pierceSplash && b.pierce > 0) {
@@ -2529,9 +2738,13 @@ export class GameScene extends Phaser.Scene {
                 x: b.x, y: b.y, rStart: 8, rEnd: b.pierceSplash,
                 life: 0.14, maxLife: 0.14, color: b.color, lineW: 2, alpha: 0.5
               });
-              for (const e2 of this.enemies) {
+              for (let j = 0; j < this.enemies.length; j++) {
+                const e2 = this.enemies[j];
                 if (e2 === e || e2.hp <= 0 || e2.spawnWarn > 0) continue;
-                if (Math.hypot(e2.x - b.x, e2.y - b.y) <= b.pierceSplash + e2.r) {
+                const sx = e2.x - b.x;
+                const sy = e2.y - b.y;
+                const sr = b.pierceSplash + e2.r;
+                if (sx * sx + sy * sy <= sr * sr) {
                   this.damageEnemy(e2, splashDmg, false, 0, 0, b.x, b.y, b.color);
                 }
               }
@@ -3402,8 +3615,14 @@ export class GameScene extends Phaser.Scene {
     this.renderStatsSidebar(988, 86, 260, 594);
   }
 
-  /** 纯武器商店：10 阶分段波次概率表 + 幸运微调（不越上限）+ 35% 标签倾向 + 新价格公式 */
-  private rollOffer(): ShopOffer {
+  /** 武器与模块商店：每轮最多 1 张模块卡，其余为 10 阶分段波次武器 */
+  private rollOffer(allowModule = true): ShopOffer {
+    if (allowModule && Math.random() < 0.32) {
+      const moduleId = getRandomModuleId(this.wave);
+      const price = getModuleShopPrice(moduleId, this.wave);
+      return { kind: 'module', moduleId, price, locked: false, bought: false };
+    }
+
     const ids = Object.keys(WEAPON_DEFS) as WeaponId[];
     let defId: WeaponId;
 
@@ -3457,9 +3676,13 @@ export class GameScene extends Phaser.Scene {
       this.rerollCount += 1;
       this.rerollCost = Math.floor(3 + this.wave * 0.9 + this.rerollCount * (1 + Math.floor(this.wave * 0.4)));
     }
+    // 统计已锁定保留的模块数量，单次商店最多出现 1 张模块卡，避免满屏重复模块
+    let moduleCount = this.shopOffers.filter(o => o?.locked && !o.bought && o.kind === 'module').length;
     for (let i = 0; i < 4; i++) {
       if (this.shopOffers[i]?.locked && !this.shopOffers[i]?.bought) continue;
-      this.shopOffers[i] = this.rollOffer();
+      const offer = this.rollOffer(moduleCount < 1);
+      if (offer.kind === 'module') moduleCount += 1;
+      this.shopOffers[i] = offer;
     }
     this.renderShop();
   }
@@ -3481,7 +3704,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   /**
-   * 武器操作原位弹窗（合成 / 回收 / 取消）+ 紧贴的羁绊效果副卡
+   * 武器操作原位弹窗（管理模块 / 合成 / 回收 / 取消）+ 紧贴的羁绊与模块副卡
    */
   private openWeaponActionPopup(slotIdx: number, anchorX: number, anchorY: number): void {
     this.closeWeaponActionPopup();
@@ -3492,18 +3715,18 @@ export class GameScene extends Phaser.Scene {
     const canMerge = this.weaponSys.canMergeAt(slotIdx);
     const sellVal = this.weaponSys.getSellValue(slotIdx);
     const tagCounts = this.weaponSys.getTagCounts();
+    const modCount = w.modules?.length ?? 0;
 
-    const menuW = 166;
-    const menuH = 148;
-    const synW = 188;
-    const synH = 148;
+    const menuW = 232;
+    const menuH = 236;
+    const synW = 264;
+    const synH = 236;
     // 在槽位上方弹出，防止越界
-    const totalW = menuW + synW + 6;
-    const px = clamp(anchorX - 20, 20, GAME_WIDTH - totalW - 20);
-    const py = Math.max(72, anchorY - menuH - 12);
+    const totalW = menuW + synW + 10;
+    const px = clamp(anchorX - 30, 20, GAME_WIDTH - totalW - 20);
+    const py = Math.max(66, anchorY - menuH - 14);
 
     const g = this.add.graphics().setDepth(54);
-    // 半透明点击遮罩用于关闭
     const dismiss = this.add.zone(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT).setDepth(53).setInteractive();
     dismiss.on('pointerdown', () => this.closeWeaponActionPopup());
 
@@ -3513,14 +3736,25 @@ export class GameScene extends Phaser.Scene {
       borderWidth: 2,
       accentTop: TIER_COLORS[w.tier]
     });
-    drawCornerReticle(g, px - 2, py - 2, menuW + 4, menuH + 4, 0xffffff, 9, 1.5);
+    drawCornerReticle(g, px - 2, py - 2, menuW + 4, menuH + 4, 0xffffff, 11, 2);
 
-    const title = this.add.text(px + 12, py + 16, `${def.name} ${TIER_NAMES[w.tier]}`, {
-      fontFamily: UI_THEME.font, fontSize: '12px', fontStyle: 'bold', color: TIER_HEX[w.tier]
+    const title = this.add.text(px + 16, py + 18, `${def.name} ${TIER_NAMES[w.tier]}`, {
+      fontFamily: UI_THEME.font, fontSize: '16px', fontStyle: 'bold', color: TIER_HEX[w.tier]
     }).setDepth(55);
 
+    const modBtn = createIndustrialButton(
+      this, px + menuW / 2, py + 66, menuW - 26, 38,
+      `模块装配 (${modCount}/${MAX_MODULE_SLOTS})`,
+      'info',
+      () => {
+        this.closeWeaponActionPopup();
+        this.openModulePickerModal(slotIdx);
+      },
+      { fontSize: 15, depth: 56 }
+    );
+
     const mergeBtn = createIndustrialButton(
-      this, px + menuW / 2, py + 54, menuW - 20, 28,
+      this, px + menuW / 2, py + 112, menuW - 26, 38,
       canMerge ? `合成 → ${TIER_NAMES[w.tier + 1]}阶` : '合成（无同阶）',
       canMerge ? 'primary' : 'ghost',
       () => {
@@ -3530,11 +3764,11 @@ export class GameScene extends Phaser.Scene {
         this.closeWeaponActionPopup();
         this.renderShop();
       },
-      { fontSize: 12, disabled: !canMerge, depth: 56 }
+      { fontSize: 15, disabled: !canMerge, depth: 56 }
     );
 
     const sellBtn = createIndustrialButton(
-      this, px + menuW / 2, py + 88, menuW - 20, 28,
+      this, px + menuW / 2, py + 158, menuW - 26, 38,
       `回收 (+${sellVal})`,
       'danger',
       () => {
@@ -3544,43 +3778,312 @@ export class GameScene extends Phaser.Scene {
         this.closeWeaponActionPopup();
         this.renderShop();
       },
-      { fontSize: 12, depth: 56 }
+      { fontSize: 15, depth: 56 }
     );
 
     const cancelBtn = createIndustrialButton(
-      this, px + menuW / 2, py + 122, menuW - 20, 28,
+      this, px + menuW / 2, py + 204, menuW - 26, 36,
       '取消',
       'secondary',
       () => this.closeWeaponActionPopup(),
-      { fontSize: 12, depth: 56 }
+      { fontSize: 15, depth: 56 }
     );
 
-    // 紧贴右侧的羁绊效果副卡
-    const sx = px + menuW + 6;
+    // 紧贴右侧的羁绊与模块效果副卡
+    const sx = px + menuW + 10;
     drawIndustrialPanel(g, sx, py, synW, synH, {
       fill: UI_THEME.panelInner,
       border: UI_THEME.borderStrong,
       accentTop: UI_THEME.accentCyan
     });
-    const synTitle = this.add.text(sx + 12, py + 16, '羁绊效果', {
-      fontFamily: UI_THEME.font, fontSize: '12px', fontStyle: 'bold', color: UI_THEME.accentCyanHex
+    const synTitle = this.add.text(sx + 16, py + 18, '羁绊 & 模块', {
+      fontFamily: UI_THEME.font, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.accentCyanHex
     }).setDepth(55);
 
-    this.weaponActionObjects.push(dismiss, g, title, mergeBtn.container, sellBtn.container, cancelBtn.container, synTitle);
+    this.weaponActionObjects.push(dismiss, g, title, modBtn.container, mergeBtn.container, sellBtn.container, cancelBtn.container, synTitle);
 
     def.tags.forEach((tag, idx) => {
       const cnt = tagCounts[tag];
       const info = TAG_INFO[tag];
       const active = cnt >= 2;
-      const ty = py + 44 + idx * 46;
-      const tHead = this.add.text(sx + 12, ty, `[${tag}]  ${cnt} 件`, {
-        fontFamily: UI_THEME.font, fontSize: '13px', fontStyle: 'bold', color: info.color
+      const ty = py + 52 + idx * 46;
+      const tHead = this.add.text(sx + 16, ty, `[${tag}] ${cnt}件 · ${active ? '✓' : `差${2 - cnt}`}`, {
+        fontFamily: UI_THEME.font, fontSize: '14px', fontStyle: 'bold', color: active ? info.color : UI_THEME.textMuted
       }).setDepth(55);
-      const tDesc = this.add.text(sx + 12, ty + 18, active ? `✓ 已激活：${info.bonus}+` : `再装备 ${2 - cnt} 件激活${info.bonus}`, {
-        fontFamily: UI_THEME.font, fontSize: '11px', color: active ? UI_THEME.accentGreenHex : UI_THEME.textMuted
+      const tDesc = this.add.text(sx + 16, ty + 21, active ? `已激活：${info.bonus}+` : `再装备 ${2 - cnt} 件激活${info.bonus}`, {
+        fontFamily: UI_THEME.font, fontSize: '12px', color: active ? UI_THEME.accentGreenHex : UI_THEME.textMuted
       }).setDepth(55);
       this.weaponActionObjects.push(tHead, tDesc);
     });
+
+    const mods = w.modules ?? [];
+    const modSyns = getActiveSynergiesForWeapon(mods);
+    const my = py + 150;
+    const modLine = this.add.text(
+      sx + 16, my,
+      mods.length > 0 ? mods.map(id => `● ${MODULE_DEFS[id].name}`).join('\n') : '未装配模块（点击左侧装配）',
+      { fontFamily: UI_THEME.font, fontSize: '13px', color: mods.length > 0 ? UI_THEME.textPrimary : UI_THEME.textMuted, lineSpacing: 6 }
+    ).setDepth(55);
+    this.weaponActionObjects.push(modLine);
+    if (modSyns.length > 0) {
+      const synBadge = this.add.text(sx + 16, py + 202, `✦ 协同：${modSyns[0].name}`, {
+        fontFamily: UI_THEME.font, fontSize: '13px', fontStyle: 'bold', color: modSyns[0].color
+      }).setDepth(55);
+      this.weaponActionObjects.push(synBadge);
+    }
+  }
+
+  /**
+   * Phase 2 · 武器模块装配与管理面板（适配手机端大屏触控）
+   */
+  private openModulePickerModal(weaponIdx: number, page = 0): void {
+    this.closeWeaponActionPopup();
+    const w = this.weaponSys.equipped[weaponIdx];
+    if (!w) return;
+    const def = WEAPON_DEFS[w.defId];
+    const f = UI_THEME.font;
+
+    const dismiss = this.add.zone(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT).setDepth(57).setInteractive();
+    const g = this.add.graphics().setDepth(58);
+    g.fillStyle(UI_THEME.backdrop, 0.86);
+    g.fillRect(-3000, -3000, 7280, 6720);
+
+    // 接近全屏的大面板，方便手机端阅读与触控
+    const pw = 1224;
+    const ph = 668;
+    const px = Math.round((GAME_WIDTH - pw) / 2);
+    const py = Math.round((GAME_HEIGHT - ph) / 2);
+
+    drawIndustrialPanel(g, px, py, pw, ph, {
+      fill: UI_THEME.panel,
+      border: TIER_COLORS[w.tier],
+      borderWidth: 2.5,
+      accentTop: TIER_COLORS[w.tier]
+    });
+
+    const header = this.add.text(px + 28, py + 36, `${def.name} ${TIER_NAMES[w.tier]}阶  ·  模块装配 (${w.modules?.length ?? 0}/${MAX_MODULE_SLOTS})`, {
+      fontFamily: f, fontSize: '26px', fontStyle: 'bold', color: TIER_HEX[w.tier]
+    }).setOrigin(0, 0.5).setDepth(59);
+
+    const closeBtn = createIndustrialButton(
+      this, px + pw - 86, py + 36, 128, 44, '关闭', 'secondary',
+      () => {
+        this.closeWeaponActionPopup();
+        this.renderShop();
+      },
+      { fontSize: 17, depth: 60 }
+    );
+
+    this.weaponActionObjects.push(dismiss, g, header, closeBtn.container);
+
+    // 左侧：已装配模块槽（2 个）
+    const leftX = px + 26;
+    const leftW = 400;
+    const equippedTitle = this.add.text(leftX, py + 76, '已装配槽位', {
+      fontFamily: f, fontSize: '18px', fontStyle: 'bold', color: UI_THEME.accentCyanHex
+    }).setDepth(59);
+    this.weaponActionObjects.push(equippedTitle);
+
+    const equippedMods = w.modules ?? [];
+    for (let s = 0; s < MAX_MODULE_SLOTS; s++) {
+      const sy = py + 108 + s * 194;
+      const sh = 180;
+      const modId = equippedMods[s];
+      drawIndustrialPanel(g, leftX, sy, leftW, sh, {
+        fill: UI_THEME.panelInner,
+        border: modId ? MODULE_DEFS[modId].color : UI_THEME.border,
+        borderWidth: modId ? 2 : 1.5
+      });
+      if (modId) {
+        const md = MODULE_DEFS[modId];
+        const mName = this.add.text(leftX + 18, sy + 18, `${md.name}  [${md.rarityLabel}]`, {
+          fontFamily: f, fontSize: '19px', fontStyle: 'bold', color: md.hexColor
+        }).setDepth(59);
+        const mDesc = this.add.text(leftX + 18, sy + 52, wrapCjkText(md.description, leftW - 36, 14), {
+          fontFamily: f, fontSize: '14px', color: UI_THEME.textPrimary, lineSpacing: 5
+        }).setDepth(59);
+        const mMeta = this.add.text(leftX + 18, sy + 128, md.triggerCondition, {
+          fontFamily: f, fontSize: '13px', color: UI_THEME.textMuted
+        }).setDepth(59);
+        const unequipBtn = createIndustrialButton(
+          this, leftX + leftW - 72, sy + sh - 30, 118, 38, '卸下', 'warning',
+          () => {
+            this.weaponSys.unequipModule(weaponIdx, s);
+            sound.pickup();
+            this.openModulePickerModal(weaponIdx, page);
+          },
+          { fontSize: 15, depth: 60 }
+        );
+        this.weaponActionObjects.push(mName, mDesc, mMeta, unequipBtn.container);
+      } else {
+        const emptyTxt = this.add.text(leftX + leftW / 2, sy + sh / 2, `空模块槽 ${s + 1}\n从右侧模块库选择装配`, {
+          fontFamily: f, fontSize: '16px', color: UI_THEME.textMuted, align: 'center', lineSpacing: 8
+        }).setOrigin(0.5).setDepth(59);
+        this.weaponActionObjects.push(emptyTxt);
+      }
+    }
+
+    // 左侧下方：当前激活的模块协同
+    const activeSyns = getActiveSynergiesForWeapon(equippedMods);
+    const synBoxY = py + 498;
+    const synBoxH = 148;
+    drawIndustrialPanel(g, leftX, synBoxY, leftW, synBoxH, {
+      fill: UI_THEME.panelInner,
+      border: activeSyns.length > 0 ? UI_THEME.accentYellow : UI_THEME.border,
+      borderWidth: activeSyns.length > 0 ? 2 : 1.5
+    });
+    const synHead = this.add.text(leftX + 18, synBoxY + 14, '武器协同效果', {
+      fontFamily: f, fontSize: '16px', fontStyle: 'bold', color: activeSyns.length > 0 ? UI_THEME.accentYellowHex : UI_THEME.textSecondary
+    }).setDepth(59);
+    const synBody = this.add.text(
+      leftX + 18, synBoxY + 42,
+      activeSyns.length > 0
+        ? activeSyns.map(s => `✦ ${s.name}\n${wrapCjkText(s.description, leftW - 36, 13)}`).join('\n\n')
+        : '装配两枚互补模块可激活协同：\n· 电弧导流 + 爆裂聚能\n· 极寒减速 + 猎杀校准\n· 相位穿甲 + 过载电容',
+      { fontFamily: f, fontSize: '13px', color: activeSyns.length > 0 ? UI_THEME.textPrimary : UI_THEME.textMuted, lineSpacing: 5 }
+    ).setDepth(59);
+    this.weaponActionObjects.push(synHead, synBody);
+
+    // 右侧：模块库列表（按 moduleId 自动堆叠去重，重复模块用 ×N 数字角标显示）
+    const rightX = px + 448;
+    const rightW = pw - 448 - 26;
+    const pageSize = 6;
+    const rawCount = this.weaponSys.moduleInventory.length;
+    const groupedMap = new Map<ModuleId, { modId: ModuleId; count: number; firstIdx: number }>();
+    for (let idx = 0; idx < this.weaponSys.moduleInventory.length; idx++) {
+      const mId = this.weaponSys.moduleInventory[idx];
+      const existing = groupedMap.get(mId);
+      if (existing) existing.count += 1;
+      else groupedMap.set(mId, { modId: mId, count: 1, firstIdx: idx });
+    }
+    const groupedList = Array.from(groupedMap.values());
+    const totalKinds = groupedList.length;
+    const totalPages = Math.max(1, Math.ceil(totalKinds / pageSize));
+    const safePage = clamp(page, 0, totalPages - 1);
+
+    const invTitle = this.add.text(rightX, py + 76, `模块库（${totalKinds} 种 · 共 ${rawCount} 个）`, {
+      fontFamily: f, fontSize: '18px', fontStyle: 'bold', color: UI_THEME.accentOrangeHex
+    }).setDepth(59);
+    this.weaponActionObjects.push(invTitle);
+
+    if (totalPages > 1) {
+      const prevBtn = createIndustrialButton(
+        this, rightX + rightW - 188, py + 84, 84, 34, '上一页', safePage > 0 ? 'secondary' : 'ghost',
+        () => {
+          if (safePage > 0) this.openModulePickerModal(weaponIdx, safePage - 1);
+        },
+        { fontSize: 13, disabled: safePage <= 0, depth: 60 }
+      );
+      const pageTxt = this.add.text(rightX + rightW - 114, py + 84, `${safePage + 1}/${totalPages}`, {
+        fontFamily: f, fontSize: '15px', fontStyle: 'bold', color: UI_THEME.textPrimary
+      }).setOrigin(0.5).setDepth(59);
+      const nextBtn = createIndustrialButton(
+        this, rightX + rightW - 42, py + 84, 84, 34, '下一页', safePage < totalPages - 1 ? 'secondary' : 'ghost',
+        () => {
+          if (safePage < totalPages - 1) this.openModulePickerModal(weaponIdx, safePage + 1);
+        },
+        { fontSize: 13, disabled: safePage >= totalPages - 1, depth: 60 }
+      );
+      this.weaponActionObjects.push(prevBtn.container, pageTxt, nextBtn.container);
+    }
+
+    if (totalKinds === 0) {
+      const noInv = this.add.text(rightX + rightW / 2, py + 340, '模块库暂无未装配模块\n在波间商店购买或击败 Boss 获取', {
+        fontFamily: f, fontSize: '19px', color: UI_THEME.textMuted, align: 'center', lineSpacing: 10
+      }).setOrigin(0.5).setDepth(59);
+      this.weaponActionObjects.push(noInv);
+      return;
+    }
+
+    const startIdx = safePage * pageSize;
+    const endIdx = Math.min(totalKinds, startIdx + pageSize);
+    const colGap = 16;
+    const cw = Math.floor((rightW - colGap) / 2);
+    const ch = 170;
+    const rowGap = 14;
+
+    for (let i = startIdx; i < endIdx; i++) {
+      const localIdx = i - startIdx;
+      const entry = groupedList[i];
+      const modId = entry.modId;
+      const invIdx = entry.firstIdx;
+      const md = MODULE_DEFS[modId];
+      const col = localIdx % 2;
+      const row = Math.floor(localIdx / 2);
+      const cx = rightX + col * (cw + colGap);
+      const cy = py + 108 + row * (ch + rowGap);
+      const blockReason = getEquipBlockReason(w, modId);
+      const canEquip = blockReason === null;
+      const synPrev = canEquip ? getSynergyPreview(equippedMods, modId) : null;
+
+      drawIndustrialPanel(g, cx, cy, cw, ch, {
+        fill: UI_THEME.panelInner,
+        border: canEquip ? md.color : 0x2a2d36,
+        borderWidth: canEquip ? 2 : 1.5
+      });
+
+      const titleTxt = this.add.text(cx + 16, cy + 14, `${md.name}  [${md.rarityLabel}]`, {
+        fontFamily: f, fontSize: '17px', fontStyle: 'bold', color: canEquip ? md.hexColor : UI_THEME.textMuted
+      }).setDepth(59);
+      this.weaponActionObjects.push(titleTxt);
+
+      // 重复模块右上角数字角标（如 ×3）
+      if (entry.count > 1) {
+        const badgeW = entry.count >= 10 ? 50 : 42;
+        const badgeX = cx + cw - badgeW - 12;
+        const badgeY = cy + 12;
+        g.fillStyle(UI_THEME.accentOrange, 0.92);
+        g.fillRoundedRect(badgeX, badgeY, badgeW, 26, 6);
+        const countTxt = this.add.text(badgeX + badgeW / 2, badgeY + 13, `×${entry.count}`, {
+          fontFamily: f, fontSize: '14px', fontStyle: 'bold', color: UI_THEME.textDark
+        }).setOrigin(0.5).setDepth(60);
+        this.weaponActionObjects.push(countTxt);
+      }
+
+      const descTxt = this.add.text(cx + 16, cy + 44, wrapCjkText(md.description, cw - 36, 13), {
+        fontFamily: f, fontSize: '13px', color: UI_THEME.textSecondary, lineSpacing: 3
+      }).setDepth(59);
+      const statusStr = canEquip
+        ? (synPrev ? `✦ 可激活协同：${synPrev.name}` : getModuleCompatibilityText(modId))
+        : `不可装配：${blockReason}`;
+      const statusTxt = this.add.text(cx + 16, cy + 92, wrapCjkText(statusStr, cw - 36, 12), {
+        fontFamily: f, fontSize: '12px', fontStyle: 'bold', color: canEquip ? (synPrev ? UI_THEME.accentYellowHex : UI_THEME.accentGreenHex) : UI_THEME.accentRedHex
+      }).setDepth(59);
+
+      const btnW = Math.floor((cw - 44) / 2);
+      const btnH = 40;
+      const btnY = cy + ch - 28;
+      const equipBtn = createIndustrialButton(
+        this, cx + 16 + btnW / 2, btnY, btnW, btnH,
+        canEquip ? '装配' : '受限',
+        canEquip ? 'primary' : 'ghost',
+        () => {
+          if (!canEquip) return;
+          const err = this.weaponSys.equipModule(weaponIdx, invIdx);
+          if (!err) {
+            sound.merge();
+            this.openModulePickerModal(weaponIdx, safePage);
+          }
+        },
+        { fontSize: 15, disabled: !canEquip, depth: 60 }
+      );
+
+      const salvVal = getModuleSalvageValue(modId);
+      const salvBtn = createIndustrialButton(
+        this, cx + cw - 16 - btnW / 2, btnY, btnW, btnH,
+        `分解 +${salvVal}`,
+        'danger',
+        () => {
+          const val = this.weaponSys.salvageModule(invIdx);
+          this.gears += val;
+          sound.pickup();
+          this.openModulePickerModal(weaponIdx, safePage);
+        },
+        { fontSize: 15, depth: 60 }
+      );
+
+      this.weaponActionObjects.push(descTxt, statusTxt, equipBtn.container, salvBtn.container);
+    }
   }
 
   /**
@@ -3637,7 +4140,9 @@ export class GameScene extends Phaser.Scene {
       const y = cardY;
       const cx = x + cardW / 2;
       const tier = offer?.kind === 'weapon' ? (offer.tier ?? 1) : (offer?.item?.tier ?? 1);
-      const borderColor = offer && !offer.bought ? TIER_COLORS[tier] : UI_THEME.border;
+      const borderColor = offer && !offer.bought
+        ? (offer.kind === 'module' && offer.moduleId ? MODULE_DEFS[offer.moduleId].color : TIER_COLORS[tier])
+        : UI_THEME.border;
 
       const cardG = this.add.graphics().setDepth(41);
       const reticleG = this.add.graphics().setDepth(44);
@@ -3752,6 +4257,75 @@ export class GameScene extends Phaser.Scene {
         }));
 
         this.modalObjects.push(nm, tierTxt, desc, buyBtn.container, lockBtn.container, hoverZone);
+      } else if (offer.kind === 'module' && offer.moduleId) {
+        const md = MODULE_DEFS[offer.moduleId];
+        const afford = this.gears >= offer.price;
+
+        // 模块核心图标
+        const iconG = this.add.graphics().setDepth(42);
+        drawIndustrialPanel(iconG, x + 14, y + 16, 48, 48, {
+          fill: UI_THEME.panel, border: md.color, borderWidth: 1.5
+        });
+        iconG.fillStyle(md.color, 0.25);
+        iconG.fillCircle(x + 38, y + 40, 15);
+        iconG.fillStyle(md.color, 1);
+        iconG.fillCircle(x + 38, y + 40, 8);
+        iconG.fillStyle(0xffffff, 0.9);
+        iconG.fillCircle(x + 36, y + 38, 2.8);
+        this.modalObjects.push(iconG);
+
+        const nm = this.add.text(x + 72, y + 20, md.name, {
+          fontFamily: f, fontSize: '15px', fontStyle: 'bold', color: md.hexColor
+        }).setDepth(42);
+        const typeTxt = this.add.text(x + 72, y + 44, `武器模块 · ${md.rarityLabel}`, {
+          fontFamily: f, fontSize: '12px', fontStyle: 'bold', color: UI_THEME.textSecondary
+        }).setDepth(42);
+
+        const compatTxt = this.add.text(x + 16, y + 84, wrapCjkText(getModuleCompatibilityText(md.id), cardW - 32, 11), {
+          fontFamily: f, fontSize: '11px', fontStyle: 'bold', color: UI_THEME.accentGreenHex
+        }).setDepth(42);
+
+        const trigTxt = this.add.text(x + 16, y + 114, wrapCjkText(`触发：${md.triggerCondition}`, cardW - 32, 11), {
+          fontFamily: f, fontSize: '11px', color: UI_THEME.textPrimary
+        }).setDepth(42);
+
+        const limitTxt = this.add.text(x + 16, y + 144, wrapCjkText(`限制：${md.triggerLimit}`, cardW - 32, 11), {
+          fontFamily: f, fontSize: '11px', color: UI_THEME.textSecondary
+        }).setDepth(42);
+
+        const desc = this.add.text(x + 16, y + 178, wrapCjkText(md.description, cardW - 32, 12), {
+          fontFamily: f, fontSize: '12px', color: UI_THEME.textMuted, lineSpacing: 4
+        }).setDepth(42);
+
+        const buyBtn = createIndustrialButton(
+          this, cx, y + cardH - 30, cardW - 24, 40, `${offer.price}`,
+          afford ? 'info' : 'ghost',
+          () => {
+            if (!afford) return;
+            this.gears -= offer.price;
+            this.weaponSys.addModule(md.id);
+            sound.buy();
+            this.spawnText(GAME_WIDTH / 2, 76, `已收入模块库：${md.name}（点击下方武器装配）`, md.hexColor, 15, true);
+            offer.bought = true;
+            offer.locked = false;
+            if (this.shopOffers.every(x => !x || x.bought)) this.rerollShop(true);
+            else this.renderShop();
+          },
+          { fontSize: 18, disabled: !afford, depth: 43 }
+        );
+
+        const lockBtn = createIndustrialButton(
+          this, cx, y + cardH + 22, 114, 30, offer.locked ? '已锁定' : '锁定',
+          offer.locked ? 'warning' : 'secondary',
+          () => { offer.locked = !offer.locked; this.renderShop(); },
+          { fontSize: 12, selected: offer.locked, depth: 43 }
+        );
+
+        const hoverZone = this.add.zone(cx, y + cardH / 2 - 22, cardW, cardH - 54).setDepth(42).setInteractive({ useHandCursor: true });
+        hoverZone.on('pointerover', () => drawCard(true));
+        hoverZone.on('pointerout', () => drawCard(false));
+
+        this.modalObjects.push(nm, typeTxt, compatTxt, trigTxt, limitTxt, desc, buyBtn.container, lockBtn.container, hoverZone);
       }
     });
 
@@ -3802,8 +4376,8 @@ export class GameScene extends Phaser.Scene {
     });
     this.modalObjects.push(wepBoxG);
 
-    const wHeader = this.add.text(398, 480, `武器 (${this.weaponSys.equipped.length}/${MAX_WEAPONS})  ·  点击管理`, {
-      fontFamily: f, fontSize: '14px', fontStyle: 'bold', color: UI_THEME.textSecondary
+    const wHeader = this.add.text(398, 480, `武器 (${this.weaponSys.equipped.length}/${MAX_WEAPONS})  ·  模块库 ${this.weaponSys.moduleInventory.length} 个  ·  点击武器装配模块`, {
+      fontFamily: f, fontSize: '13px', fontStyle: 'bold', color: UI_THEME.textSecondary
     }).setDepth(42);
     this.modalObjects.push(wHeader);
 
@@ -3823,12 +4397,25 @@ export class GameScene extends Phaser.Scene {
       if (w) {
         const def = WEAPON_DEFS[w.defId];
         drawUiIcon(wepBoxG, def.id, sx + 34, sy + sh / 2, 32, def.color);
-        const nm = this.add.text(sx + 60, sy + 24, def.name, {
+        const nm = this.add.text(sx + 60, sy + 13, def.name, {
           fontFamily: f, fontSize: '13px', fontStyle: 'bold', color: UI_THEME.textPrimary
         }).setDepth(42);
-        const tr = this.add.text(sx + 60, sy + 46, `${TIER_NAMES[w.tier]}阶  ·  伤 ${Math.round(def.baseDmg * TIER_MULT[w.tier])}`, {
+        const tr = this.add.text(sx + 60, sy + 35, `${TIER_NAMES[w.tier]}阶  ·  伤 ${Math.round(def.baseDmg * TIER_MULT[w.tier])}`, {
           fontFamily: f, fontSize: '11px', fontStyle: 'bold', color: TIER_HEX[w.tier]
         }).setDepth(42);
+        // 绘制 2 个模块槽位小圆点（避开上方放大字号）
+        const mods = w.modules ?? [];
+        for (let m = 0; m < MAX_MODULE_SLOTS; m++) {
+          const dx = sx + 66 + m * 16;
+          const dy = sy + 64;
+          if (mods[m]) {
+            wepBoxG.fillStyle(MODULE_DEFS[mods[m]].color, 1);
+            wepBoxG.fillCircle(dx, dy, 4.5);
+          } else {
+            wepBoxG.lineStyle(1.4, 0x4b505c, 1);
+            wepBoxG.strokeCircle(dx, dy, 4);
+          }
+        }
         const z = this.add.zone(sx + sw / 2, sy + sh / 2, sw, sh).setDepth(43).setInteractive({ useHandCursor: true });
         z.on('pointerdown', () => this.openWeaponActionPopup(i, sx, sy));
         this.modalObjects.push(nm, tr, z);
@@ -3939,9 +4526,22 @@ export class GameScene extends Phaser.Scene {
     g.setPosition(-viewX, -viewY);
     g.clear();
 
+    const vLeft = viewX;
+    const vRight = viewX + GAME_WIDTH;
+    const vTop = viewY;
+    const vBottom = viewY + GAME_HEIGHT;
     for (const b of this.beacons) b.draw(g, this.animT);
-    for (const p of this.pickups) p.draw(g, this.animT);
-    for (const e of this.enemies) e.draw(g, this.animT);
+    for (const p of this.pickups) {
+      if (p.x < vLeft - 40 || p.x > vRight + 40 || p.y < vTop - 40 || p.y > vBottom + 40) continue;
+      p.draw(g, this.animT);
+    }
+    for (const e of this.enemies) {
+      if (e.type !== 'boss' && !(e.type === 'bomber' && e.fuseState === 'arming')) {
+        const margin = e.type === 'shielder' ? PHASE1_CONFIG.shielder.auraRadius + 24 : 80;
+        if (e.x < vLeft - margin || e.x > vRight + margin || e.y < vTop - margin || e.y > vBottom + margin) continue;
+      }
+      e.draw(g, this.animT);
+    }
     // Guest 客户端：绘制房主同步来的联机快照
     if (this.coopRole === 'guest' && this.guestState) {
       const gs = this.guestState;
