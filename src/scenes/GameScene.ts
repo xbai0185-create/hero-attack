@@ -141,7 +141,7 @@ export class GameScene extends Phaser.Scene {
   private boundaryWarnText!: Phaser.GameObjects.Text;
   private bossHudTitle!: Phaser.GameObjects.Text;
   private bossHudStatus!: Phaser.GameObjects.Text;
-  private muteBtn!: IndustrialButton;
+  private muteBtn?: IndustrialButton;
 
   private player!: Player;
   private weaponSys!: WeaponSystem;
@@ -663,38 +663,40 @@ export class GameScene extends Phaser.Scene {
       ...f, fontSize: '12px', color: UI_THEME.accentYellowHex, stroke: '#09090b', strokeThickness: 3
     }).setOrigin(1, 0.5).setDepth(23).setVisible(false);
 
-    // 右上角 3 个简洁小图标按钮（背包 / 音效 / 暂停） + 训练台（仅训练模式）
-    if (this.training) {
-      createIndustrialButton(this, GAME_WIDTH - 232, 42, 84, 38, '训练台', 'info', () => {
+    // 右上角按钮：触控设备已改用专属 DOM 大按钮（#mobile-actions），避免画布再画一份导致重复
+    if (!this.isTouch) {
+      if (this.training) {
+        createIndustrialButton(this, GAME_WIDTH - 232, 42, 84, 38, '训练台', 'info', () => {
+          sound.unlock();
+          if (this.mode === 'playing') this.openTrainingPanel();
+          else if (this.mode === 'training') { this.clearModal(); this.mode = 'playing'; }
+        }, { fontSize: 14, selected: true, depth: 22 });
+      }
+      createIndustrialButton(this, GAME_WIDTH - 154, 42, 54, 34, '背包', 'secondary', () => {
         sound.unlock();
-        if (this.mode === 'playing') this.openTrainingPanel();
-        else if (this.mode === 'training') { this.clearModal(); this.mode = 'playing'; }
-      }, { fontSize: 14, selected: true, depth: 22 });
+        if (this.mode === 'playing') this.openInventory('playing');
+        else if (this.mode === 'inventory') this.closeInventory();
+      }, { fontSize: 12, depth: 22 });
+
+      this.muteBtn = createIndustrialButton(
+        this, GAME_WIDTH - 94, 42, 54, 34,
+        this.settings.muted ? '静音' : '音效',
+        this.settings.muted ? 'ghost' : 'secondary',
+        () => {
+          sound.unlock();
+          this.settings.muted = !this.settings.muted;
+          sound.setMuted(this.settings.muted);
+          saveGameSettings(this.settings);
+          this.muteBtn?.setLabel(this.settings.muted ? '静音' : '音效');
+          this.muteBtn?.setSelected(!this.settings.muted);
+        },
+        { fontSize: 12, selected: !this.settings.muted, depth: 22 }
+      );
+
+      createIndustrialButton(this, GAME_WIDTH - 34, 42, 54, 34, '暂停', 'secondary', () => {
+        this.togglePause();
+      }, { fontSize: 12, depth: 22 });
     }
-    createIndustrialButton(this, GAME_WIDTH - 154, 42, 54, 34, '背包', 'secondary', () => {
-      sound.unlock();
-      if (this.mode === 'playing') this.openInventory('playing');
-      else if (this.mode === 'inventory') this.closeInventory();
-    }, { fontSize: 12, depth: 22 });
-
-    this.muteBtn = createIndustrialButton(
-      this, GAME_WIDTH - 94, 42, 54, 34,
-      this.settings.muted ? '静音' : '音效',
-      this.settings.muted ? 'ghost' : 'secondary',
-      () => {
-        sound.unlock();
-        this.settings.muted = !this.settings.muted;
-        sound.setMuted(this.settings.muted);
-        saveGameSettings(this.settings);
-        this.muteBtn.setLabel(this.settings.muted ? '静音' : '音效');
-        this.muteBtn.setSelected(!this.settings.muted);
-      },
-      { fontSize: 12, selected: !this.settings.muted, depth: 22 }
-    );
-
-    createIndustrialButton(this, GAME_WIDTH - 34, 42, 54, 34, '暂停', 'secondary', () => {
-      this.togglePause();
-    }, { fontSize: 12, depth: 22 });
   }
 
   private setupInput(): void {
@@ -2417,8 +2419,8 @@ export class GameScene extends Phaser.Scene {
         this.settings.muted = !this.settings.muted;
         this.applySettings();
         saveGameSettings(this.settings);
-        this.muteBtn.setLabel(this.settings.muted ? '静音' : '音效');
-        this.muteBtn.setSelected(!this.settings.muted);
+        this.muteBtn?.setLabel(this.settings.muted ? '静音' : '音效');
+        this.muteBtn?.setSelected(!this.settings.muted);
         this.openSettings(returnTo);
       },
       { fontSize: 15, selected: !this.settings.muted, depth: 43 }
@@ -2545,7 +2547,7 @@ export class GameScene extends Phaser.Scene {
       this.touchFollow.active = false;
       this.touchFollow.pointerId = null;
       this.confirmResetRecord = false;
-      this.muteBtn.setLabel(this.settings.muted ? '静音' : '音效');
+      this.muteBtn?.setLabel(this.settings.muted ? '静音' : '音效');
       this.openSettings(returnTo);
     }, { fontSize: 15, depth: 43 });
 
