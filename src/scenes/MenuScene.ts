@@ -197,7 +197,7 @@ export class MenuScene extends Phaser.Scene {
 
     const bg = this.add.graphics().setDepth(45);
     bg.fillStyle(UI_THEME.backdrop, 0.84);
-    bg.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    bg.fillRect(-3000, -3000, 7280, 6720);
 
     const mx = GAME_WIDTH / 2 - 280;
     const my = 186;
@@ -282,7 +282,7 @@ export class MenuScene extends Phaser.Scene {
 
     const bg = this.add.graphics().setDepth(45);
     bg.fillStyle(UI_THEME.backdrop, 0.86);
-    bg.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    bg.fillRect(-3000, -3000, 7280, 6720);
 
     const mx = GAME_WIDTH / 2 - 340;
     const my = 128;
@@ -390,7 +390,7 @@ export class MenuScene extends Phaser.Scene {
 
     const bg = this.add.graphics().setDepth(30);
     bg.fillStyle(UI_THEME.bgDeep, 1);
-    bg.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    bg.fillRect(-3000, -3000, 7280, 6720);
     this.overlayObjects.push(bg);
 
     const f = UI_THEME.font;
@@ -537,7 +537,7 @@ export class MenuScene extends Phaser.Scene {
 
     const bg = this.add.graphics().setDepth(50);
     bg.fillStyle(UI_THEME.backdrop, 0.84);
-    bg.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    bg.fillRect(-3000, -3000, 7280, 6720);
 
     const mx = 96;
     const my = 128;
@@ -658,7 +658,7 @@ export class MenuScene extends Phaser.Scene {
 
     const g = this.add.graphics().setDepth(30);
     g.fillStyle(UI_THEME.bgDeep, 1);
-    g.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    g.fillRect(-3000, -3000, 7280, 6720);
     this.overlayObjects.push(g);
 
     const f = UI_THEME.font;

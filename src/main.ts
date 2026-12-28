@@ -3,8 +3,11 @@ import { BootScene } from './scenes/BootScene';
 import { GameOverScene } from './scenes/GameOverScene';
 import { GameScene } from './scenes/GameScene';
 import { MenuScene } from './scenes/MenuScene';
-import { applyQualityMode, initMobileHud } from './utils/device';
+import { applyQualityMode, enableCrispText, initMobileHud } from './utils/device';
 import { loadGameSettings } from './utils/ui';
+
+// 全局开启 2× 超采样清晰文字（不影响画布 1× 流畅性能）
+enableCrispText();
 
 /**
  * 引擎初始化与全局配置（Phaser 4.3 · 真全屏 RESIZE + 可选高画质模式）

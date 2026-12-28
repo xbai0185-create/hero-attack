@@ -1,7 +1,19 @@
 export type SceneKey = 'BootScene' | 'MenuScene' | 'GameScene' | 'GameOverScene';
 
-export type WeaponId = 'repulsor' | 'missile' | 'drone' | 'arc' | 'baton';
-export type WeaponTag = '科技' | '雷电' | '震荡';
+export type WeaponId =
+  | 'repulsor'
+  | 'missile'
+  | 'drone'
+  | 'arc'
+  | 'baton'
+  | 'railgun'
+  | 'grenade'
+  | 'cryo_beam'
+  | 'tesla_coil'
+  | 'frost_nova'
+  | 'laser';
+export type WeaponTag = '科技' | '雷电' | '震荡' | '爆破' | '穿透' | '极寒';
+export type WeaponTier = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
 export type EnemyKind = 'chaser' | 'dasher' | 'tank' | 'shooter' | 'boss';
 export type PickupKind = 'gear' | 'heal';
 
@@ -46,6 +58,7 @@ export interface HeroDef {
   perks: string[];
   desc: string;
   accentHex: string;
+  isMage?: boolean;
 }
 
 export interface GameSettings {
@@ -59,7 +72,7 @@ export interface ItemDetailPayload {
   kind: 'weapon' | 'item';
   iconId: string;
   name: string;
-  tier: 1 | 2 | 3 | 4;
+  tier: WeaponTier;
   tags?: WeaponTag[];
   statsText: string;
   desc: string;
@@ -115,11 +128,14 @@ export interface WeaponDef {
   splash?: number;
   melee?: boolean;
   knockback?: number;
+  isStaff?: boolean;
+  drone?: boolean;
+  reactiveShield?: boolean;
 }
 
 export interface EquippedWeapon {
   defId: WeaponId;
-  tier: 1 | 2 | 3 | 4;
+  tier: WeaponTier;
   cd: number;
   angle: number;
   kick: number;
@@ -145,7 +161,7 @@ export interface LevelUpOption {
 export interface ShopOffer {
   kind: 'weapon' | 'item';
   defId?: WeaponId;
-  tier?: 1 | 2 | 3 | 4;
+  tier?: WeaponTier;
   item?: ItemDef;
   price: number;
   locked: boolean;

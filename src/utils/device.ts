@@ -2,8 +2,33 @@
  * 全设备输入、手柄与移动端专属 DOM HUD 桥接工具
  */
 
-import type * as Phaser from 'phaser';
+import * as Phaser from 'phaser';
 import { GAME_HEIGHT, GAME_WIDTH } from './constants';
+
+let crispTextPatched = false;
+
+/**
+ * 全局开启 Phaser Text 2× 超采样清晰文字渲染（不改变排版尺寸与画布像素填充率）
+ */
+export function enableCrispText(): void {
+  if (crispTextPatched || typeof window === 'undefined') return;
+  crispTextPatched = true;
+  const proto = Phaser.GameObjects.GameObjectFactory.prototype as {
+    text: (x: number, y: number, text: string | string[], style?: Phaser.Types.GameObjects.Text.TextStyle) => Phaser.GameObjects.Text;
+  };
+  const originalText = proto.text;
+  proto.text = function patchedText(
+    x: number,
+    y: number,
+    text: string | string[],
+    style?: Phaser.Types.GameObjects.Text.TextStyle
+  ): Phaser.GameObjects.Text {
+    const obj = originalText.call(this, x, y, text, style);
+    const res = style?.resolution ?? 2;
+    obj.setResolution(res);
+    return obj;
+  };
+}
 
 export interface SceneViewport {
   zoom: number;
@@ -53,22 +78,36 @@ export function getEffectiveQualityScale(highQuality: boolean): number {
   return Math.max(1, Math.min(dpr, cap));
 }
 
+let isApplyingQuality = false;
+
 /** 实时切换画布分辨率倍率（默认关闭为 1× 流畅模式） */
 export function applyQualityMode(game: Phaser.Game, highQuality: boolean): void {
-  qualityHighEnabled = highQuality;
-  const scale = getEffectiveQualityScale(highQuality);
-  activeQualityScale = scale;
+  if (isApplyingQuality) return;
+  isApplyingQuality = true;
+  try {
+    qualityHighEnabled = highQuality;
+    const scale = getEffectiveQualityScale(highQuality);
+    activeQualityScale = scale;
 
-  const parent = document.getElementById('game-container') ?? game.canvas?.parentElement;
-  if (!parent) return;
-  const rect = parent.getBoundingClientRect();
-  const cssW = Math.max(1, rect.width || window.innerWidth || GAME_WIDTH);
-  const cssH = Math.max(1, rect.height || window.innerHeight || GAME_HEIGHT);
+    const parent = document.getElementById('game-container') ?? game.canvas?.parentElement;
+    if (!parent) return;
+    const rect = parent.getBoundingClientRect();
+    const cssW = Math.max(1, Math.round(rect.width || window.innerWidth || GAME_WIDTH));
+    const cssH = Math.max(1, Math.round(rect.height || window.innerHeight || GAME_HEIGHT));
 
-  const targetW = Math.max(1, Math.round(cssW * scale));
-  const targetH = Math.max(1, Math.round(cssH * scale));
-  game.scale.setZoom(1 / scale);
-  game.scale.resize(targetW, targetH);
+    const targetZoom = 1 / scale;
+    const targetW = Math.max(1, Math.round(cssW * scale));
+    const targetH = Math.max(1, Math.round(cssH * scale));
+
+    if (Math.abs(game.scale.zoom - targetZoom) > 0.001) {
+      game.scale.setZoom(targetZoom);
+    }
+    if (Math.abs(game.scale.width - targetW) > 1 || Math.abs(game.scale.height - targetH) > 1) {
+      game.scale.resize(targetW, targetH);
+    }
+  } finally {
+    isApplyingQuality = false;
+  }
 }
 
 /** 获取当前已生效的高画质渲染状态 */

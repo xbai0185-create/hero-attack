@@ -94,8 +94,10 @@ body.is-touch.in-game #mobile-hud {
 }
 
 .mb-btn.mb-info {
+  background: rgba(14, 34, 52, 0.94);
   border-color: #38bdf8;
-  color: #bae6fd;
+  color: #e0f2fe;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.25);
 }
 
 .mb-btn.is-muted {

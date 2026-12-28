@@ -1,6 +1,7 @@
 import * as Phaser from 'phaser';
-import type { ButtonVariant, GameSettings, StatDelta } from '../types/game';
-import { BEST_WAVE_KEY, clamp, DEFAULT_SETTINGS, SETTINGS_KEY, UI_THEME } from './constants';
+import type { ButtonVariant, GameSettings, StatDelta, WeaponId } from '../types/game';
+import { BEST_WAVE_KEY, clamp, DEFAULT_SETTINGS, SETTINGS_KEY, UI_THEME, WEAPON_DEFS } from './constants';
+import { drawWeaponShape } from '../objects/WeaponSystem';
 
 export interface PanelOptions {
   fill?: number;
@@ -302,6 +303,20 @@ export function drawUiIcon(
   g.lineStyle(1.8, color, 1);
   g.fillStyle(color, 0.2);
 
+  // 武器图标直接复用局内绘制函数，保证卡片与实战造型 100% 一致
+  if (iconId in WEAPON_DEFS) {
+    const id = iconId as WeaponId;
+    const isShield = id === 'baton';
+    const isStaff = id === 'arc' || id === 'tesla_coil';
+    const isLong = id === 'railgun' || id === 'frost_nova';
+    const angle = isShield ? 0 : isStaff ? -Math.PI * 0.3 : isLong ? -Math.PI * 0.2 : -Math.PI * 0.15;
+    const scale = Math.max(0.55, size / 44);
+    const offsetX = isShield ? -size * 0.16 : isStaff ? -size * 0.04 : 0;
+    const offsetY = isStaff ? size * 0.08 : 0;
+    drawWeaponShape(g, id, cx + offsetX, cy + offsetY, angle, scale, color, 0, 0);
+    return;
+  }
+
   switch (iconId) {
     case 'repulsor':
       g.fillCircle(cx, cy, r * 0.78);
@@ -321,25 +336,84 @@ export function drawUiIcon(
       g.fillTriangle(cx - r * 0.95, cy - r * 0.28, cx - r * 0.58, cy, cx - r * 0.95, cy + r * 0.28);
       break;
     case 'drone':
-      g.fillTriangle(cx, cy - r * 0.8, cx + r * 0.85, cy + r * 0.55, cx - r * 0.85, cy + r * 0.55);
-      g.strokeTriangle(cx, cy - r * 0.8, cx + r * 0.85, cy + r * 0.55, cx - r * 0.85, cy + r * 0.55);
+      // 菱形独立小飞行器 + 双旋翼
+      g.fillStyle(0x1e293b, 0.9);
+      g.beginPath();
+      g.moveTo(cx, cy - r * 0.78);
+      g.lineTo(cx + r * 0.62, cy);
+      g.lineTo(cx, cy + r * 0.68);
+      g.lineTo(cx - r * 0.62, cy);
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      g.strokeCircle(cx - r * 0.74, cy, r * 0.24);
+      g.strokeCircle(cx + r * 0.74, cy, r * 0.24);
       g.fillStyle(color, 1);
-      g.fillCircle(cx, cy + r * 0.12, r * 0.22);
+      g.fillCircle(cx, cy - r * 0.05, r * 0.22);
       break;
     case 'arc':
-      g.lineStyle(2.2, color, 1);
-      g.beginPath();
-      g.moveTo(cx + r * 0.2, cy - r * 0.9);
-      g.lineTo(cx - r * 0.45, cy - r * 0.05);
-      g.lineTo(cx + r * 0.12, cy - r * 0.05);
-      g.lineTo(cx - r * 0.25, cy + r * 0.9);
-      g.strokePath();
+      // 细长 Y 字避雷法杖
+      g.lineStyle(2.4, color, 1);
+      g.lineBetween(cx - r * 0.55, cy + r * 0.85, cx + r * 0.25, cy - r * 0.2);
+      g.lineBetween(cx + r * 0.25, cy - r * 0.2, cx + r * 0.12, cy - r * 0.88);
+      g.lineBetween(cx + r * 0.25, cy - r * 0.2, cx + r * 0.82, cy - r * 0.52);
+      g.fillStyle(0xfef08a, 1);
+      g.fillCircle(cx + r * 0.45, cy - r * 0.6, r * 0.22);
       break;
     case 'baton':
-      g.strokeCircle(cx, cy, r * 0.8);
+      // 弧形脉冲护盾
+      g.lineStyle(3, color, 1);
+      g.beginPath();
+      g.arc(cx, cy, r * 0.76, -Math.PI * 0.72, Math.PI * 0.72, false);
+      g.strokePath();
+      g.lineStyle(1.8, 0xffffff, 0.75);
+      g.beginPath();
+      g.arc(cx, cy, r * 0.48, -Math.PI * 0.6, Math.PI * 0.6, false);
+      g.strokePath();
+      break;
+    case 'railgun':
+      // 超长双轨重炮
+      g.lineStyle(2.5, 0x94a3b8, 1);
+      g.lineBetween(cx - r * 0.9, cy - r * 0.22, cx + r * 0.92, cy - r * 0.22);
+      g.lineBetween(cx - r * 0.9, cy + r * 0.22, cx + r * 0.92, cy + r * 0.22);
+      g.lineStyle(2.2, color, 1);
+      g.lineBetween(cx - r * 0.55, cy, cx + r * 0.95, cy);
+      break;
+    case 'grenade':
+      // 粗短转轮榴弹筒
+      g.fillStyle(0x27272a, 0.95);
+      g.fillRect(cx - r * 0.75, cy - r * 0.36, r * 1.45, r * 0.72);
+      g.strokeRect(cx - r * 0.75, cy - r * 0.36, r * 1.45, r * 0.72);
       g.fillStyle(color, 1);
-      g.fillRect(cx - r * 0.65, cy - 2, r * 1.3, 4);
-      g.strokeCircle(cx, cy, r * 0.4);
+      g.fillRect(cx + r * 0.25, cy - r * 0.36, r * 0.28, r * 0.72);
+      break;
+    case 'cryo_beam':
+      // 双筒液氮枪 + 冷媒罐
+      g.lineStyle(2.2, color, 1);
+      g.lineBetween(cx - r * 0.15, cy - r * 0.22, cx + r * 0.9, cy - r * 0.22);
+      g.lineBetween(cx - r * 0.15, cy + r * 0.22, cx + r * 0.9, cy + r * 0.22);
+      g.fillStyle(color, 0.8);
+      g.fillCircle(cx - r * 0.48, cy, r * 0.38);
+      g.strokeCircle(cx - r * 0.48, cy, r * 0.38);
+      break;
+    case 'tesla_coil':
+      // 粗柄球顶特斯拉法杖
+      g.lineStyle(3.2, 0x94a3b8, 1);
+      g.lineBetween(cx - r * 0.58, cy + r * 0.88, cx + r * 0.1, cy - r * 0.1);
+      g.lineStyle(2, 0xf59e0b, 1);
+      g.lineBetween(cx - r * 0.28, cy + r * 0.05, cx + r * 0.32, cy - r * 0.22);
+      g.fillStyle(color, 0.4);
+      g.lineStyle(2, color, 1);
+      g.fillCircle(cx + r * 0.34, cy - r * 0.42, r * 0.46);
+      g.strokeCircle(cx + r * 0.34, cy - r * 0.42, r * 0.46);
+      break;
+    case 'frost_nova':
+      // 巨型棱角冰晶战锤
+      g.fillStyle(color, 0.9);
+      g.fillRect(cx - r * 0.65, cy - r * 0.58, r * 1.3, r * 0.58);
+      g.strokeRect(cx - r * 0.65, cy - r * 0.58, r * 1.3, r * 0.58);
+      g.lineStyle(2.8, color, 1);
+      g.lineBetween(cx, cy, cx, cy + r * 0.86);
       break;
     case 'hp':
       g.fillStyle(color, 0.95);

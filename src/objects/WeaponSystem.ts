@@ -1,6 +1,6 @@
 import * as Phaser from 'phaser';
-import type { EquippedWeapon, WeaponId, WeaponTag } from '../types/game';
-import { MAX_WEAPONS, TIER_COLORS, WEAPON_DEFS } from '../utils/constants';
+import type { EquippedWeapon, WeaponId, WeaponTag, WeaponTier } from '../types/game';
+import { MAX_WEAPON_TIER, MAX_WEAPONS, TIER_COLORS, WEAPON_DEFS } from '../utils/constants';
 
 export interface PlayerBullet {
   defId: WeaponId;
@@ -49,6 +49,17 @@ export interface SlashFx {
   color: number;
 }
 
+export interface BeamFx {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  width: number;
+  color: number;
+  life: number;
+  maxLife: number;
+}
+
 /**
  * 6 槽浮游武器系统（支持同款同阶自动二合一升星、标签羁绊与特效）
  */
@@ -58,6 +69,7 @@ export class WeaponSystem {
   public particles: Particle[] = [];
   public lightnings: LightningFx[] = [];
   public slashes: SlashFx[] = [];
+  public beams: BeamFx[] = [];
 
   public reset(): void {
     this.equipped = [{ defId: 'repulsor', tier: 1, cd: 0, angle: 0, kick: 0, x: 0, y: 0 }];
@@ -65,16 +77,25 @@ export class WeaponSystem {
     this.particles = [];
     this.lightnings = [];
     this.slashes = [];
+    this.beams = [];
   }
 
   public clearProjectiles(): void {
     this.bullets = [];
     this.lightnings = [];
     this.slashes = [];
+    this.beams = [];
   }
 
   public getTagCounts(): Record<WeaponTag, number> {
-    const counts: Record<WeaponTag, number> = { '科技': 0, '雷电': 0, '震荡': 0 };
+    const counts: Record<WeaponTag, number> = {
+      '科技': 0,
+      '雷电': 0,
+      '震荡': 0,
+      '爆破': 0,
+      '穿透': 0,
+      '极寒': 0
+    };
     for (const w of this.equipped) {
       for (const t of WEAPON_DEFS[w.defId].tags) {
         counts[t] += 1;
@@ -83,24 +104,24 @@ export class WeaponSystem {
     return counts;
   }
 
-  public canBuy(defId: WeaponId, tier: 1 | 2 | 3 | 4): boolean {
+  public canBuy(defId: WeaponId, tier: WeaponTier): boolean {
     if (this.equipped.length < MAX_WEAPONS) return true;
-    return tier < 4 && this.equipped.some(w => w.defId === defId && w.tier === tier);
+    return tier < MAX_WEAPON_TIER && this.equipped.some(w => w.defId === defId && w.tier === tier);
   }
 
-  public addWeapon(defId: WeaponId, tier: 1 | 2 | 3 | 4): 'merged' | 'added' | 'full' {
-    if (tier < 4) {
+  public addWeapon(defId: WeaponId, tier: WeaponTier): 'merged' | 'added' | 'full' {
+    if (tier < MAX_WEAPON_TIER) {
       const idx = this.equipped.findIndex(w => w.defId === defId && w.tier === tier);
       if (idx !== -1) {
-        const nextTier = Math.min(4, tier + 1) as 1 | 2 | 3 | 4;
+        const nextTier = Math.min(MAX_WEAPON_TIER, tier + 1) as WeaponTier;
         this.equipped[idx].tier = nextTier;
         // 连锁升星检查
-        if (nextTier < 4) {
+        if (nextTier < MAX_WEAPON_TIER) {
           const idx2 = this.equipped.findIndex((w, j) => j !== idx && w.defId === defId && w.tier === nextTier);
           if (idx2 !== -1) {
             this.equipped.splice(idx2, 1);
             const target = this.equipped.find(w => w.defId === defId && w.tier === nextTier);
-            if (target) target.tier = Math.min(4, nextTier + 1) as 1 | 2 | 3 | 4;
+            if (target) target.tier = Math.min(MAX_WEAPON_TIER, nextTier + 1) as WeaponTier;
           }
         }
         return 'merged';
@@ -113,16 +134,16 @@ export class WeaponSystem {
 
   public canMergeAt(index: number): boolean {
     const w = this.equipped[index];
-    if (!w || w.tier >= 4) return false;
+    if (!w || w.tier >= MAX_WEAPON_TIER) return false;
     return this.equipped.some((other, j) => j !== index && other.defId === w.defId && other.tier === w.tier);
   }
 
   public mergeAt(index: number): boolean {
     const w = this.equipped[index];
-    if (!w || w.tier >= 4) return false;
+    if (!w || w.tier >= MAX_WEAPON_TIER) return false;
     const otherIdx = this.equipped.findIndex((other, j) => j !== index && other.defId === w.defId && other.tier === w.tier);
     if (otherIdx === -1) return false;
-    w.tier = Math.min(4, w.tier + 1) as 1 | 2 | 3 | 4;
+    w.tier = Math.min(MAX_WEAPON_TIER, w.tier + 1) as WeaponTier;
     this.equipped.splice(otherIdx, 1);
     return true;
   }
@@ -179,31 +200,36 @@ export class WeaponSystem {
 
     for (const s of this.slashes) s.life -= dt;
     this.slashes = this.slashes.filter(s => s.life > 0);
+
+    for (const b of this.beams) b.life -= dt;
+    this.beams = this.beams.filter(b => b.life > 0);
   }
 
   public drawWeapons(g: Phaser.GameObjects.Graphics): void {
+    const t = performance.now() * 0.001;
     for (const w of this.equipped) {
-      const def = WEAPON_DEFS[w.defId];
       const kx = Math.cos(w.angle) * (-w.kick * 8);
       const ky = Math.sin(w.angle) * (-w.kick * 8);
-      const wx = w.x + kx;
-      const wy = w.y + ky;
-
-      g.fillStyle(0xffffff, 1);
-      g.lineStyle(3, TIER_COLORS[w.tier], 1);
-      g.fillCircle(wx, wy, 13);
-      g.strokeCircle(wx, wy, 13);
-
-      // 武器色核图标
-      g.fillStyle(def.color, 1);
-      g.fillCircle(wx, wy, 6.5);
-      // 朝向枪管
-      g.lineStyle(4, def.color, 1);
-      g.lineBetween(wx, wy, wx + Math.cos(w.angle) * 16, wy + Math.sin(w.angle) * 16);
+      drawWeaponShape(g, w.defId, w.x + kx, w.y + ky, w.angle, 1, TIER_COLORS[w.tier], t, w.kick);
     }
   }
 
   public drawBulletsAndFx(g: Phaser.GameObjects.Graphics): void {
+    // 聚焦镭射光束（外层柔光 + 中层彩色 + 白炽内芯）
+    for (const b of this.beams) {
+      const a = Math.max(0, b.life / b.maxLife);
+      g.lineStyle(b.width * 2.4 * a, b.color, a * 0.28);
+      g.lineBetween(b.x1, b.y1, b.x2, b.y2);
+      g.lineStyle(b.width * 1.2 * a, b.color, a * 0.85);
+      g.lineBetween(b.x1, b.y1, b.x2, b.y2);
+      g.lineStyle(Math.max(1.5, b.width * 0.48 * a), 0xffffff, a);
+      g.lineBetween(b.x1, b.y1, b.x2, b.y2);
+      g.fillStyle(b.color, a * 0.45);
+      g.fillCircle(b.x1, b.y1, b.width * 1.25 * a);
+      g.fillStyle(0xffffff, a * 0.9);
+      g.fillCircle(b.x1, b.y1, b.width * 0.5 * a);
+    }
+
     // 近战冲击波
     for (const s of this.slashes) {
       const a = Math.max(0, s.life / s.maxLife);
@@ -241,6 +267,220 @@ export class WeaponSystem {
       const alpha = Math.max(0, p.life / p.maxLife);
       g.fillStyle(p.color, alpha);
       g.fillCircle(p.x, p.y, p.r);
+    }
+  }
+}
+
+/**
+ * 统一绘制 10 把武器的独特矢量造型（局内战斗与商店/背包卡片共用，确保图标完全一致）
+ */
+export function drawWeaponShape(
+  g: Phaser.GameObjects.Graphics,
+  defId: WeaponId,
+  wx: number,
+  wy: number,
+  angle: number,
+  scale = 1,
+  tierColor = 0xd4d4d8,
+  animT = 0,
+  kick = 0
+): void {
+  const def = WEAPON_DEFS[defId];
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const px = -sin;
+  const py = cos;
+  const s = (v: number): number => v * scale;
+  const lw = (v: number): number => Math.max(1.2, v * scale);
+
+  switch (defId) {
+    case 'drone': {
+      // 独立菱形飞行无人机 + 双侧旋翼 + 底部蓝光推进
+      const bob = animT > 0 ? Math.sin(animT * 7 + wx * 0.05) * s(2) : 0;
+      const dy = wy + bob;
+      g.fillStyle(0x38bdf8, 0.22);
+      g.fillCircle(wx, dy + s(4), s(13));
+      g.fillStyle(0x0f172a, 0.92);
+      g.lineStyle(lw(2.5), tierColor, 1);
+      g.beginPath();
+      g.moveTo(wx + cos * s(14), dy + sin * s(14));
+      g.lineTo(wx + px * s(11), dy + py * s(11));
+      g.lineTo(wx - cos * s(10), dy - sin * s(10));
+      g.lineTo(wx - px * s(11), dy - py * s(11));
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      g.lineStyle(lw(2), 0x94a3b8, 0.95);
+      g.strokeCircle(wx + px * s(13), dy + py * s(13), s(4.5));
+      g.strokeCircle(wx - px * s(13), dy - py * s(13), s(4.5));
+      g.fillStyle(0x38bdf8, 1);
+      g.fillCircle(wx + cos * s(3), dy + sin * s(3), s(4));
+      g.fillStyle(0xffffff, 1);
+      g.fillCircle(wx + cos * s(4), dy + sin * s(4), s(1.8));
+      break;
+    }
+    case 'arc': {
+      // 电弧法杖：细长深灰杖身 + 尖锐 Y 字分叉避雷叉 + 跳动黄电球
+      g.lineStyle(lw(4), 0x334155, 1);
+      g.lineBetween(wx - cos * s(16), wy - sin * s(16), wx + cos * s(10), wy + sin * s(10));
+      g.lineStyle(lw(2.5), tierColor, 1);
+      g.lineBetween(wx + cos * s(9), wy + sin * s(9), wx + cos * s(20) + px * s(7), wy + sin * s(20) + py * s(7));
+      g.lineBetween(wx + cos * s(9), wy + sin * s(9), wx + cos * s(20) - px * s(7), wy + sin * s(20) - py * s(7));
+      const orbX = wx + cos * s(18);
+      const orbY = wy + sin * s(18);
+      const pulse = animT > 0 ? Math.sin(animT * 18) * s(1.5) : 0;
+      g.fillStyle(0xfacc15, 0.35);
+      g.fillCircle(orbX, orbY, s(8) + pulse);
+      g.fillStyle(0xfef08a, 1);
+      g.fillCircle(orbX, orbY, s(4));
+      break;
+    }
+    case 'tesla_coil': {
+      // 雷暴法杖：粗柄深蓝重法杖 + 铜色三环特斯拉线圈 + 大透明玻璃球
+      g.lineStyle(lw(6.5), 0x1e293b, 1);
+      g.lineBetween(wx - cos * s(17), wy - sin * s(17), wx + cos * s(9), wy + sin * s(9));
+      g.lineStyle(lw(2.5), 0xf59e0b, 1);
+      for (const off of [-1, 3, 7]) {
+        const cx = wx + cos * s(off);
+        const cy = wy + sin * s(off);
+        g.lineBetween(cx - px * s(6.5), cy - py * s(6.5), cx + px * s(6.5), cy + py * s(6.5));
+      }
+      const ox = wx + cos * s(16);
+      const oy = wy + sin * s(16);
+      g.fillStyle(0x38bdf8, 0.32);
+      g.lineStyle(lw(2.5), tierColor, 1);
+      g.fillCircle(ox, oy, s(10.5));
+      g.strokeCircle(ox, oy, s(10.5));
+      g.fillStyle(0xffffff, 0.85);
+      g.fillCircle(ox + cos * s(2) - px * s(2), oy + sin * s(2) - py * s(2), s(3.2));
+      break;
+    }
+    case 'baton': {
+      // 脉冲护盾：弧形半透明能量盾面（无枪管）
+      const shieldR = s(17);
+      g.lineStyle(lw(7), 0xfb923c, 0.28 + kick * 0.45);
+      g.beginPath();
+      g.arc(wx, wy, shieldR, angle - 1.05, angle + 1.05, false);
+      g.strokePath();
+      g.lineStyle(lw(3.5), tierColor, 1);
+      g.beginPath();
+      g.arc(wx, wy, shieldR, angle - 1.0, angle + 1.0, false);
+      g.strokePath();
+      g.fillStyle(0xfb923c, 0.9);
+      g.fillCircle(wx + cos * shieldR, wy + sin * shieldR, s(3.5));
+      break;
+    }
+    case 'missile': {
+      // 军工双联装方形发射巢 + 橙色露头弹头
+      g.fillStyle(0x1f2937, 1);
+      g.lineStyle(lw(2.5), tierColor, 1);
+      g.beginPath();
+      g.moveTo(wx - cos * s(10) - px * s(11), wy - sin * s(10) - py * s(11));
+      g.lineTo(wx + cos * s(10) - px * s(11), wy + sin * s(10) - py * s(11));
+      g.lineTo(wx + cos * s(10) + px * s(11), wy + sin * s(10) + py * s(11));
+      g.lineTo(wx - cos * s(10) + px * s(11), wy - sin * s(10) + py * s(11));
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      g.fillStyle(0xf97316, 1);
+      g.fillCircle(wx + cos * s(10) + px * s(5), wy + sin * s(10) + py * s(5), s(4));
+      g.fillCircle(wx + cos * s(10) - px * s(5), wy + sin * s(10) - py * s(5), s(4));
+      break;
+    }
+    case 'railgun': {
+      // 超长双轨重型炮管 + 亮绿蓄能发光缝
+      g.lineStyle(lw(4), 0x334155, 1);
+      g.lineBetween(wx - cos * s(10) + px * s(4.5), wy - sin * s(10) + py * s(4.5), wx + cos * s(20) + px * s(4.5), wy + sin * s(20) + py * s(4.5));
+      g.lineBetween(wx - cos * s(10) - px * s(4.5), wy - sin * s(10) - py * s(4.5), wx + cos * s(20) - px * s(4.5), wy + sin * s(20) - py * s(4.5));
+      g.lineStyle(lw(2.5), 0x4ade80, 1);
+      g.lineBetween(wx - cos * s(4), wy - sin * s(4), wx + cos * s(19), wy + sin * s(19));
+      g.fillStyle(0x0f172a, 1);
+      g.lineStyle(lw(2), tierColor, 1);
+      g.fillCircle(wx - cos * s(6), wy - sin * s(6), s(7.5));
+      g.strokeCircle(wx - cos * s(6), wy - sin * s(6), s(7.5));
+      break;
+    }
+    case 'grenade': {
+      // 粗短圆筒转轮榴弹枪 + 橙红警示环
+      g.lineStyle(lw(11), 0x27272a, 1);
+      g.lineBetween(wx - cos * s(8), wy - sin * s(8), wx + cos * s(14), wy + sin * s(14));
+      g.lineStyle(lw(3), 0xef4444, 1);
+      g.lineBetween(wx + cos * s(8) - px * s(5.5), wy + sin * s(8) - py * s(5.5), wx + cos * s(8) + px * s(5.5), wy + sin * s(8) + py * s(5.5));
+      g.fillStyle(0x18181b, 1);
+      g.lineStyle(lw(2.5), tierColor, 1);
+      g.fillCircle(wx - cos * s(3), wy - sin * s(3), s(9.5));
+      g.strokeCircle(wx - cos * s(3), wy - sin * s(3), s(9.5));
+      break;
+    }
+    case 'cryo_beam': {
+      // 双筒液氮枪 + 后挂冰蓝玻璃冷媒罐
+      g.lineStyle(lw(3), 0x38bdf8, 1);
+      g.lineBetween(wx + px * s(3), wy + py * s(3), wx + cos * s(16) + px * s(3), wy + sin * s(16) + py * s(3));
+      g.lineBetween(wx - px * s(3), wy - py * s(3), wx + cos * s(16) - px * s(3), wy + sin * s(16) - py * s(3));
+      g.fillStyle(0x0ea5e9, 0.7);
+      g.lineStyle(lw(2), tierColor, 1);
+      g.fillCircle(wx - cos * s(7), wy - sin * s(7), s(7));
+      g.strokeCircle(wx - cos * s(7), wy - sin * s(7), s(7));
+      break;
+    }
+    case 'frost_nova': {
+      // 巨型棱角冰晶战锤
+      g.lineStyle(lw(4), 0x64748b, 1);
+      g.lineBetween(wx - cos * s(12), wy - sin * s(12), wx + cos * s(11), wy + sin * s(11));
+      const hx = wx + cos * s(12);
+      const hy = wy + sin * s(12);
+      g.fillStyle(0x7dd3fc, 0.92);
+      g.lineStyle(lw(2.5), tierColor, 1);
+      g.beginPath();
+      g.moveTo(hx - px * s(11), hy - py * s(11));
+      g.lineTo(hx + cos * s(8) - px * s(8), hy + sin * s(8) - py * s(8));
+      g.lineTo(hx + cos * s(10), hy + sin * s(10));
+      g.lineTo(hx + cos * s(8) + px * s(8), hy + sin * s(8) + py * s(8));
+      g.lineTo(hx + px * s(11), hy + py * s(11));
+      g.lineTo(hx - cos * s(4) + px * s(9), hy - sin * s(4) + py * s(9));
+      g.lineTo(hx - cos * s(4) - px * s(9), hy - sin * s(4) - py * s(9));
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      break;
+    }
+    case 'laser': {
+      // 聚焦镭射仪：三角棱镜底座 + 三爪聚焦钳 + 绯红晶核
+      g.fillStyle(0x1f2937, 1);
+      g.lineStyle(lw(2.4), tierColor, 1);
+      g.beginPath();
+      g.moveTo(wx - cos * s(11) - px * s(9), wy - sin * s(11) - py * s(9));
+      g.lineTo(wx + cos * s(11), wy + sin * s(11));
+      g.lineTo(wx - cos * s(11) + px * s(9), wy - sin * s(11) + py * s(9));
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      // 聚焦爪
+      g.lineStyle(lw(2.2), 0x94a3b8, 1);
+      g.lineBetween(wx + cos * s(6) + px * s(6), wy + sin * s(6) + py * s(6), wx + cos * s(17) + px * s(3), wy + sin * s(17) + py * s(3));
+      g.lineBetween(wx + cos * s(6) - px * s(6), wy + sin * s(6) - py * s(6), wx + cos * s(17) - px * s(3), wy + sin * s(17) - py * s(3));
+      // 绯红发光棱镜核心
+      const pulse = animT > 0 ? Math.sin(animT * 16) * s(1) : 0;
+      g.fillStyle(0xf43f5e, 0.35);
+      g.fillCircle(wx + cos * s(13), wy + sin * s(13), s(6.5) + pulse);
+      g.fillStyle(0xffffff, 1);
+      g.fillCircle(wx + cos * s(13), wy + sin * s(13), s(2.8));
+      break;
+    }
+    default: {
+      // repulsor 掌心激光炮：白色圆环 + 蓝色核心 + 两侧散热翼
+      g.fillStyle(0xffffff, 1);
+      g.lineStyle(lw(3), tierColor, 1);
+      g.fillCircle(wx, wy, s(11.5));
+      g.strokeCircle(wx, wy, s(11.5));
+      g.fillStyle(def.color, 1);
+      g.fillCircle(wx, wy, s(5.5));
+      g.lineStyle(lw(3), 0x94a3b8, 1);
+      g.lineBetween(wx + px * s(11), wy + py * s(11), wx + cos * s(8) + px * s(14), wy + sin * s(8) + py * s(14));
+      g.lineBetween(wx - px * s(11), wy - py * s(11), wx + cos * s(8) - px * s(14), wy + sin * s(8) - py * s(14));
+      g.lineStyle(lw(3.5), def.color, 1);
+      g.lineBetween(wx + cos * s(5), wy + sin * s(5), wx + cos * s(17), wy + sin * s(17));
+      break;
     }
   }
 }

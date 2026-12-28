@@ -195,10 +195,10 @@ export class Enemy {
       return;
     }
 
-    // 普通小怪血量：平缓爬升，略微降低整体压迫感
+    // 普通小怪血量：压平二次方曲线（W1→W20 约 6.07×），靠伤害、移速与怪种组合制造压力
     const scaleHp = wave <= 20
-      ? 1 + (wave - 1) * 0.28 + Math.pow(wave - 1, 2) * 0.03
-      : (1 + 19 * 0.28 + Math.pow(19, 2) * 0.03) * Math.pow(1.15, wave - 20);
+      ? 1 + (wave - 1) * 0.21 + Math.pow(wave - 1, 2) * 0.003
+      : (1 + 19 * 0.21 + Math.pow(19, 2) * 0.003) * Math.pow(1.09, wave - 20);
 
     const table = {
       chaser:  { name: '追击怪',   r: 17, hp: 18, speed: 90,  dmg: 7,  gears: 2, xp: 3, color: 0xcbd5e1, eye: 0xff4757, cd: 0 },
@@ -207,8 +207,8 @@ export class Enemy {
       shooter: { name: '远程射手', r: 19, hp: 28, speed: 74,  dmg: 8,  gears: 4, xp: 5, color: 0xc4b5fd, eye: 0xff385c, cd: 1.9 + Math.random() }
     }[type];
 
-    // 安全区内移速封顶 +32%，越界怪可额外叠加 outSpeedMult 以压制风筝走位
-    const speedGrowth = Math.min(1.32, 1 + (wave - 1) * 0.021);
+    // 安全区内移速封顶 +42%，越界怪可额外叠加 outSpeedMult 以压制风筝走位
+    const speedGrowth = Math.min(1.42, 1 + (wave - 1) * 0.025);
 
     this.displayName = table.name;
     this.r = table.r;
@@ -216,7 +216,7 @@ export class Enemy {
     this.maxHp = Math.max(1, Math.round(this.baseMaxHp * hpMult));
     this.hp = this.maxHp;
     this.speed = Math.round(table.speed * speedGrowth * Math.min(diff.speedMult, 1.16) * outSpeedMult);
-    this.dmg = Math.round((table.dmg + Math.floor((wave - 1) * 0.8)) * diff.dmgMult * outDmgMult);
+    this.dmg = Math.round((table.dmg + Math.floor((wave - 1) * 1.15)) * diff.dmgMult * outDmgMult);
     this.gears = table.gears;
     this.xp = table.xp;
     this.color = table.color;

@@ -42,11 +42,12 @@ export const MAX_DT = 0.05;
 export const MAX_WAVE = 20;
 export const MAX_WEAPONS = 6;
 
-export const TIER_NAMES = ['', 'I', 'II', 'III', 'IV'] as const;
-export const TIER_MULT = [0, 1, 1.45, 2.05, 2.9] as const;
-export const TIER_COLORS = [0x52525b, 0x9ca3af, 0x38bdf8, 0xa855f7, 0xf59e0b] as const;
-export const TIER_HEX = ['#71717a', '#d4d4d8', '#38bdf8', '#c084fc', '#fbbf24'] as const;
-export const TIER_LABELS = ['', '普通', '精良', '史诗', '传说'] as const;
+export const MAX_WEAPON_TIER = 10 as const;
+export const TIER_NAMES = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'] as const;
+export const TIER_MULT = [0, 1.0, 1.28, 1.64, 2.1, 2.68, 3.45, 4.4, 5.65, 7.25, 9.2] as const;
+export const TIER_COLORS = [0x52525b, 0x9ca3af, 0x4ade80, 0x38bdf8, 0xa855f7, 0xfbbf24, 0xf87171, 0x2dd4bf, 0xf472b6, 0xfb923c, 0xf8fafc] as const;
+export const TIER_HEX = ['#71717a', '#9ca3af', '#4ade80', '#38bdf8', '#a855f7', '#fbbf24', '#f87171', '#2dd4bf', '#f472b6', '#fb923c', '#f8fafc'] as const;
+export const TIER_LABELS = ['', '普通', '精良', '稀有', '史诗', '传说', '神话', '圣物', '星耀', '霸主', '至尊'] as const;
 
 /** 方案 A：Brotato 布局骨架 + DRG:S 锐利暗黑皮肤 */
 export const UI_THEME = {
@@ -116,10 +117,11 @@ export const HERO_POOL: HeroDef[] = [
     name: '雷核学者',
     subtitle: '研发中 · 敬请期待',
     unlocked: false,
-    tags: ['雷电', '暴击'],
-    perks: ['连锁闪电增伤', '高幸运与收获'],
-    desc: '计划中的远程控场角色，擅长大范围电弧弹跳与资源成长。',
-    accentHex: '#facc15'
+    tags: ['法师', '雷电', '暴击'],
+    perks: ['法杖 100% 满伤害', '连锁闪电增伤', '高幸运与收获'],
+    desc: '计划中的法师控场角色，擅长大范围电弧法杖与雷暴法杖。',
+    accentHex: '#facc15',
+    isMage: true
   }
 ];
 
@@ -330,15 +332,18 @@ export const INITIAL_PLAYER_STATS: PlayerStats = {
 
 export const TAG_INFO: Record<WeaponTag, { color: string; bonus: string }> = {
   '科技': { color: '#22d3ee', bonus: '攻速' },
-  '雷电': { color: '#facc15', bonus: '弹跳伤害' },
-  '震荡': { color: '#fb923c', bonus: '护甲&击退' }
+  '雷电': { color: '#facc15', bonus: '弹跳与破盾' },
+  '震荡': { color: '#fb923c', bonus: '护甲&击退' },
+  '爆破': { color: '#ef4444', bonus: '爆炸范围' },
+  '穿透': { color: '#4ade80', bonus: '穿透数' },
+  '极寒': { color: '#38bdf8', bonus: '减速&碎冰' }
 };
 
 export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
   repulsor: {
     id: 'repulsor',
     name: '掌心激光炮',
-    tags: ['科技'],
+    tags: ['科技', '穿透'],
     desc: '高速发射蓝色能量弹，高阶穿透敌人',
     baseDmg: 11,
     cooldown: 0.48,
@@ -351,8 +356,8 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
   missile: {
     id: 'missile',
     name: '追踪微导弹',
-    tags: ['科技', '震荡'],
-    desc: '自动追踪并引发小范围工业爆破',
+    tags: ['爆破', '科技'],
+    desc: '自动追踪并引发大范围工业爆破',
     baseDmg: 18,
     cooldown: 1.08,
     range: 480,
@@ -360,48 +365,137 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     basePrice: 24,
     color: 0xf97316,
     hexColor: '#f97316',
-    splash: 72
+    splash: 82
   },
   drone: {
     id: 'drone',
     name: '浮游无人机',
-    tags: ['科技'],
-    desc: '射速极快的小光束，擅长补刀收割',
-    baseDmg: 6,
-    cooldown: 0.25,
-    range: 370,
-    speed: 730,
+    tags: ['科技', '穿透'],
+    desc: '在身边自由盘旋的小飞行器，主动追击残血怪',
+    baseDmg: 7,
+    cooldown: 0.24,
+    range: 420,
+    speed: 760,
     basePrice: 22,
     color: 0x38bdf8,
-    hexColor: '#38bdf8'
+    hexColor: '#38bdf8',
+    drone: true
   },
   arc: {
     id: 'arc',
-    name: '电弧冲击环',
-    tags: ['雷电'],
-    desc: '发射闪电链，在机器人之间弹跳',
-    baseDmg: 13,
-    cooldown: 0.85,
-    range: 390,
-    speed: 540,
+    name: '电弧法杖',
+    tags: ['雷电', '科技'],
+    desc: 'Y 字避雷法杖，释放闪电链弹跳破盾（非法师 60% 伤）',
+    baseDmg: 15,
+    cooldown: 0.82,
+    range: 410,
+    speed: 560,
     basePrice: 22,
     color: 0xfacc15,
-    hexColor: '#facc15'
+    hexColor: '#facc15',
+    isStaff: true
   },
   baton: {
     id: 'baton',
-    name: '脉冲护盾波',
-    tags: ['震荡'],
-    desc: '近身横扫冲击波，大幅击退小兵',
-    baseDmg: 19,
-    cooldown: 0.78,
-    range: 185,
+    name: '脉冲护盾',
+    tags: ['震荡', '科技'],
+    desc: '弧形护盾护体，每次受击炸出全向脉冲冲击波',
+    baseDmg: 24,
+    cooldown: 0.6,
+    range: 210,
     speed: 0,
     basePrice: 19,
     color: 0xfb923c,
     hexColor: '#fb923c',
     melee: true,
-    knockback: 350
+    knockback: 380,
+    reactiveShield: true
+  },
+  railgun: {
+    id: 'railgun',
+    name: '磁轨穿甲炮',
+    tags: ['穿透', '雷电'],
+    desc: '高速直线贯穿整排敌人，专切后排支援怪',
+    baseDmg: 34,
+    cooldown: 1.35,
+    range: 560,
+    speed: 980,
+    basePrice: 28,
+    color: 0x4ade80,
+    hexColor: '#4ade80'
+  },
+  grenade: {
+    id: 'grenade',
+    name: '震爆榴弹筒',
+    tags: ['爆破', '震荡'],
+    desc: '大范围工业爆破并强力击退，专炸重甲怪堆',
+    baseDmg: 26,
+    cooldown: 1.25,
+    range: 440,
+    speed: 420,
+    basePrice: 26,
+    color: 0xef4444,
+    hexColor: '#ef4444',
+    splash: 112,
+    knockback: 300
+  },
+  cryo_beam: {
+    id: 'cryo_beam',
+    name: '极寒脉冲枪',
+    tags: ['极寒', '科技'],
+    desc: '高频极寒光弹，快速压制并减速快怪',
+    baseDmg: 9,
+    cooldown: 0.38,
+    range: 390,
+    speed: 690,
+    basePrice: 20,
+    color: 0x38bdf8,
+    hexColor: '#38bdf8'
+  },
+  tesla_coil: {
+    id: 'tesla_coil',
+    name: '雷暴法杖',
+    tags: ['雷电', '爆破'],
+    desc: '球顶特斯拉法杖，释放超大范围雷暴（非法师 60% 伤）',
+    baseDmg: 22,
+    cooldown: 1.08,
+    range: 280,
+    speed: 0,
+    basePrice: 26,
+    color: 0x60a5fa,
+    hexColor: '#60a5fa',
+    melee: true,
+    splash: 280,
+    knockback: 280,
+    isStaff: true
+  },
+  frost_nova: {
+    id: 'frost_nova',
+    name: '冰晶冲击锤',
+    tags: ['极寒', '震荡'],
+    desc: '近战冰霜重击，冻结并大范围击退怪群',
+    baseDmg: 22,
+    cooldown: 0.92,
+    range: 195,
+    speed: 0,
+    basePrice: 24,
+    color: 0x7dd3fc,
+    hexColor: '#7dd3fc',
+    melee: true,
+    knockback: 320
+  },
+  laser: {
+    id: 'laser',
+    name: '聚焦镭射仪',
+    tags: ['科技', '穿透'],
+    desc: '高频贯穿光束，直线切割整排敌人',
+    baseDmg: 8,
+    cooldown: 0.14,
+    range: 490,
+    speed: 0,
+    basePrice: 25,
+    color: 0xf43f5e,
+    hexColor: '#f43f5e'
   }
 };
 
