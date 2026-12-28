@@ -148,7 +148,21 @@ let lastMode = '';
 let lastMuted = false;
 let lastTraining = false;
 let initialized = false;
+/* 移动端触控状态 */
+let joystickEnabled = true;
 let resetMobileStickFn: (() => void) | null = null;
+
+/** 切换手机端虚拟摇杆显示模式（开启：左半屏浮动摇杆；关闭：隐藏摇杆，由游戏画布以角色为中心移动） */
+export function setMobileJoystickEnabled(enabled: boolean): void {
+  joystickEnabled = enabled;
+  if (typeof document !== 'undefined') {
+    document.body.classList.toggle('joystick-on', enabled);
+    document.body.classList.toggle('joystick-off', !enabled);
+  }
+  if (!enabled) {
+    resetMobileJoystick();
+  }
+}
 
 /** 重置移动端虚拟摇杆状态（弹窗弹出、切后台或退出场景时调用，防止卡死/自动跑） */
 export function resetMobileJoystick(): void {
@@ -319,19 +333,22 @@ export function initMobileHud(): void {
   document.getElementById('mb-mute')?.addEventListener('click', () => hudHandlers?.onMute());
   document.getElementById('mb-train')?.addEventListener('click', () => hudHandlers?.onTraining());
 
-  // 常驻固定虚拟摇杆（Pointer Capture + 丢失捕获/切后台/弹窗自动归位）
+  // 左半屏动态浮动虚拟摇杆（按下时固定在手指落点，拖动时底盘不动，松手后隐藏归位）
+  const zone = document.getElementById('mobile-joystick-zone');
   const stick = document.getElementById('mobile-joystick');
   const knob = document.getElementById('mj-knob');
-  if (!stick || !knob) return;
+  if (!zone || !stick || !knob) return;
 
   let activeId: number | null = null;
+  let originX = 0;
+  let originY = 0;
 
   const resetStick = () => {
     const prevId = activeId;
     activeId = null;
-    if (prevId !== null && stick.hasPointerCapture?.(prevId)) {
+    if (prevId !== null && zone.hasPointerCapture?.(prevId)) {
       try {
-        stick.releasePointerCapture(prevId);
+        zone.releasePointerCapture(prevId);
       } catch {
         // 忽略已失效指针释放异常
       }
@@ -346,12 +363,10 @@ export function initMobileHud(): void {
 
   const updateStick = (clientX: number, clientY: number) => {
     const rect = stick.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    const maxR = Math.max(24, rect.width * 0.34);
-    const dx = clientX - cx;
-    const dy = clientY - cy;
+    const size = rect.width > 0 ? rect.width : 122;
+    const maxR = Math.max(24, size * 0.34);
+    const dx = clientX - originX;
+    const dy = clientY - originY;
     const dist = Math.hypot(dx, dy);
     const clamped = Math.min(dist, maxR);
     const angle = dist > 0.001 ? Math.atan2(dy, dx) : 0;
@@ -372,21 +387,32 @@ export function initMobileHud(): void {
     }
   };
 
-  stick.addEventListener('pointerdown', (e: PointerEvent) => {
-    if (activeId !== null) return;
+  zone.addEventListener('pointerdown', (e: PointerEvent) => {
+    if (activeId !== null || !joystickEnabled) return;
+    if (!document.body.classList.contains('mode-playing')) return;
+    // 严格限制仅在屏幕左半边按下才触发，避免误触右侧按钮
+    if (e.clientX > window.innerWidth * 0.5) return;
     e.preventDefault();
     e.stopPropagation();
     activeId = e.pointerId;
+
+    const half = (stick.offsetWidth || 122) * 0.5;
+    const pad = 8;
+    originX = Math.max(half + pad, Math.min(window.innerWidth - half - pad, e.clientX));
+    originY = Math.max(half + pad, Math.min(window.innerHeight - half - pad, e.clientY));
+    stick.style.left = `${originX.toFixed(1)}px`;
+    stick.style.top = `${originY.toFixed(1)}px`;
     stick.classList.add('active');
+
     try {
-      stick.setPointerCapture?.(e.pointerId);
+      zone.setPointerCapture?.(e.pointerId);
     } catch {
       // 部分旧版 WebView 不支持 setPointerCapture，静默降级
     }
     updateStick(e.clientX, e.clientY);
   });
 
-  stick.addEventListener('pointermove', (e: PointerEvent) => {
+  zone.addEventListener('pointermove', (e: PointerEvent) => {
     if (e.pointerId !== activeId) return;
     e.preventDefault();
     updateStick(e.clientX, e.clientY);
@@ -396,9 +422,9 @@ export function initMobileHud(): void {
     if (e.pointerId !== activeId) return;
     resetStick();
   };
-  stick.addEventListener('pointerup', endStick);
-  stick.addEventListener('pointercancel', endStick);
-  stick.addEventListener('lostpointercapture', endStick);
+  zone.addEventListener('pointerup', endStick);
+  zone.addEventListener('pointercancel', endStick);
+  zone.addEventListener('lostpointercapture', endStick);
   window.addEventListener('blur', resetStick);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) resetStick();

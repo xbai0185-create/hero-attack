@@ -66,6 +66,7 @@ export interface GameSettings {
   volume: number; // 0..1
   shakeScale: number; // 0..2 multiplier on top of SHAKE_DEFAULT
   highQuality: boolean; // 默认 false：关闭时 1× 流畅，开启时按设备上限提升分辨率
+  showJoystick: boolean; // 默认 true：手机端显示左半屏浮动摇杆；关闭时以角色为中心点移动
 }
 
 export interface ItemDetailPayload {

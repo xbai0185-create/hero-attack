@@ -31,6 +31,7 @@ import {
   mobileInput,
   readGamepadMove,
   type SceneViewport,
+  setMobileJoystickEnabled,
   syncHudState,
   unbindHudBridge
 } from '../utils/device';
@@ -174,6 +175,12 @@ export class GameScene extends Phaser.Scene {
     startY: 0,
     dx: 0,
     dy: 0
+  };
+  private touchFollow: { active: boolean; pointerId: number | null; sx: number; sy: number } = {
+    active: false,
+    pointerId: null,
+    sx: 0,
+    sy: 0
   };
   private isTouch = isTouchDevice();
   private viewport: SceneViewport = {
@@ -724,13 +731,27 @@ export class GameScene extends Phaser.Scene {
       this.drag.pointerId = null;
       this.drag.dx = 0;
       this.drag.dy = 0;
+      this.touchFollow.active = false;
+      this.touchFollow.pointerId = null;
     };
 
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
-      // 触控设备已有常驻 DOM 摇杆，忽略画布上的隐形手指拖拽以免冲突
-      if (this.isTouch && pointer.wasTouch) return;
+      if (this.mode !== 'playing') return;
+      // 触控设备：开启摇杆时由左半屏浮动 DOM 摇杆接管；关闭摇杆时改为以角色为中心点随手指移动
+      if (this.isTouch && pointer.wasTouch) {
+        if (this.settings.showJoystick) return;
+        if (this.touchFollow.active) return;
+        sound.unlock();
+        this.touchFollow = {
+          active: true,
+          pointerId: pointer.id,
+          sx: pointer.x,
+          sy: pointer.y
+        };
+        return;
+      }
       const wp = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
-      if (this.mode !== 'playing' || wp.y < 78) return;
+      if (wp.y < 78) return;
       if (!pointer.wasTouch && pointer.button !== 0) return;
       if (this.drag.active) return;
       sound.unlock();
@@ -744,12 +765,21 @@ export class GameScene extends Phaser.Scene {
       };
     });
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
+      if (this.touchFollow.active && pointer.id === this.touchFollow.pointerId) {
+        this.touchFollow.sx = pointer.x;
+        this.touchFollow.sy = pointer.y;
+        return;
+      }
       if (!this.drag.active || pointer.id !== this.drag.pointerId) return;
       const wp = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
       this.drag.dx = wp.x - this.drag.startX;
       this.drag.dy = wp.y - this.drag.startY;
     });
     const onPointerEnd = (pointer: Phaser.Input.Pointer) => {
+      if (this.touchFollow.active && pointer.id === this.touchFollow.pointerId) {
+        this.touchFollow.active = false;
+        this.touchFollow.pointerId = null;
+      }
       if (this.drag.active && pointer.id === this.drag.pointerId) {
         resetDrag();
       }
@@ -1294,6 +1324,16 @@ export class GameScene extends Phaser.Scene {
     if (mobileInput.active) {
       mx = mobileInput.mx;
       my = mobileInput.my;
+    } else if (this.touchFollow.active && !this.settings.showJoystick) {
+      const wp = this.cameras.main.getWorldPoint(this.touchFollow.sx, this.touchFollow.sy);
+      const dx = wp.x - this.player.x;
+      const dy = wp.y - this.player.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 18) {
+        const scale = Math.min(1, dist / 65);
+        mx = (dx / dist) * scale;
+        my = (dy / dist) * scale;
+      }
     } else if (this.drag.active && Math.hypot(this.drag.dx, this.drag.dy) > 8) {
       mx = this.drag.dx / 46;
       my = this.drag.dy / 46;
@@ -1514,6 +1554,16 @@ export class GameScene extends Phaser.Scene {
     if (mobileInput.active) {
       mx = mobileInput.mx;
       my = mobileInput.my;
+    } else if (this.touchFollow.active && !this.settings.showJoystick) {
+      const wp = this.cameras.main.getWorldPoint(this.touchFollow.sx, this.touchFollow.sy);
+      const dx = wp.x - this.player.x;
+      const dy = wp.y - this.player.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 18) {
+        const scale = Math.min(1, dist / 65);
+        mx = (dx / dist) * scale;
+        my = (dy / dist) * scale;
+      }
     } else if (this.drag.active && Math.hypot(this.drag.dx, this.drag.dy) > 8) {
       mx = this.drag.dx / 46;
       my = this.drag.dy / 46;
@@ -2356,11 +2406,11 @@ export class GameScene extends Phaser.Scene {
     }).setOrigin(0, 0.5).setDepth(42);
     this.modalObjects.push(title);
 
-    const muteLabel = this.add.text(370, 196, '全局音效', {
+    const muteLabel = this.add.text(370, 172, '全局音效', {
       fontFamily: UI_THEME.font, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.textPrimary
     }).setOrigin(0, 0.5).setDepth(42);
     const muteBtn = createIndustrialButton(
-      this, 810, 196, 160, 40,
+      this, 810, 172, 160, 40,
       this.settings.muted ? '已静音' : '已开启',
       this.settings.muted ? 'ghost' : 'info',
       () => {
@@ -2374,19 +2424,19 @@ export class GameScene extends Phaser.Scene {
       { fontSize: 15, selected: !this.settings.muted, depth: 43 }
     );
 
-    const volLabel = this.add.text(370, 266, `主音量  ${Math.round(this.settings.volume * 100)}%`, {
+    const volLabel = this.add.text(370, 234, `主音量  ${Math.round(this.settings.volume * 100)}%`, {
       fontFamily: UI_THEME.font, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.accentCyanHex
     }).setOrigin(0, 0.5).setDepth(42);
     const barG = this.add.graphics().setDepth(41);
-    drawIndustrialGauge(barG, 550, 258, 220, 16, this.settings.volume, UI_THEME.accentCyan);
-    const volMinus = createIndustrialButton(this, 810, 266, 54, 34, '-10', 'secondary', () => {
+    drawIndustrialGauge(barG, 550, 226, 220, 16, this.settings.volume, UI_THEME.accentCyan);
+    const volMinus = createIndustrialButton(this, 810, 234, 54, 34, '-10', 'secondary', () => {
       this.settings.volume = Math.max(0, Math.round((this.settings.volume - 0.1) * 10) / 10);
       this.applySettings();
       saveGameSettings(this.settings);
       sound.unlock(); sound.pickup();
       this.openSettings(returnTo);
     }, { fontSize: 13, depth: 43 });
-    const volPlus = createIndustrialButton(this, 874, 266, 54, 34, '+10', 'secondary', () => {
+    const volPlus = createIndustrialButton(this, 874, 234, 54, 34, '+10', 'secondary', () => {
       this.settings.volume = Math.min(1, Math.round((this.settings.volume + 0.1) * 10) / 10);
       this.applySettings();
       saveGameSettings(this.settings);
@@ -2394,32 +2444,32 @@ export class GameScene extends Phaser.Scene {
       this.openSettings(returnTo);
     }, { fontSize: 13, depth: 43 });
 
-    const shLabel = this.add.text(370, 336, `震动倍率  ${Math.round(this.settings.shakeScale * 100)}%`, {
+    const shLabel = this.add.text(370, 296, `震动倍率  ${Math.round(this.settings.shakeScale * 100)}%`, {
       fontFamily: UI_THEME.font, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.accentOrangeHex
     }).setOrigin(0, 0.5).setDepth(42);
     const shBarG = this.add.graphics().setDepth(41);
-    drawIndustrialGauge(shBarG, 550, 328, 220, 16, this.settings.shakeScale / 2, UI_THEME.accentOrange);
-    const shMinus = createIndustrialButton(this, 810, 336, 54, 34, '-25', 'secondary', () => {
+    drawIndustrialGauge(shBarG, 550, 288, 220, 16, this.settings.shakeScale / 2, UI_THEME.accentOrange);
+    const shMinus = createIndustrialButton(this, 810, 296, 54, 34, '-25', 'secondary', () => {
       this.settings.shakeScale = Math.max(0, Math.round((this.settings.shakeScale - 0.25) * 100) / 100);
       this.applySettings();
       saveGameSettings(this.settings);
       this.openSettings(returnTo);
     }, { fontSize: 13, depth: 43 });
-    const shPlus = createIndustrialButton(this, 874, 336, 54, 34, '+25', 'secondary', () => {
+    const shPlus = createIndustrialButton(this, 874, 296, 54, 34, '+25', 'secondary', () => {
       this.settings.shakeScale = Math.min(2, Math.round((this.settings.shakeScale + 0.25) * 100) / 100);
       this.applySettings();
       saveGameSettings(this.settings);
       this.openSettings(returnTo);
     }, { fontSize: 13, depth: 43 });
 
-    const hqLabel = this.add.text(370, 406, '高画质模式', {
+    const hqLabel = this.add.text(370, 358, '高画质模式', {
       fontFamily: UI_THEME.font, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.textPrimary
     }).setOrigin(0, 0.5).setDepth(42);
-    const hqHint = this.add.text(550, 406, '手机上限 1.5× / PC 上限 2×', {
+    const hqHint = this.add.text(550, 358, '手机上限 1.5× / PC 上限 2×', {
       fontFamily: UI_THEME.font, fontSize: '12px', color: UI_THEME.textMuted
     }).setOrigin(0, 0.5).setDepth(42);
     const hqBtn = createIndustrialButton(
-      this, 810, 406, 160, 40,
+      this, 810, 358, 160, 40,
       this.settings.highQuality ? '已开启' : '已关闭',
       this.settings.highQuality ? 'info' : 'ghost',
       () => {
@@ -2432,9 +2482,31 @@ export class GameScene extends Phaser.Scene {
       { fontSize: 15, selected: this.settings.highQuality, depth: 43 }
     );
 
+    const joyLabel = this.add.text(370, 420, '虚拟摇杆', {
+      fontFamily: UI_THEME.font, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.textPrimary
+    }).setOrigin(0, 0.5).setDepth(42);
+    const joyHint = this.add.text(550, 420, '开:左半屏浮动 / 关:角色中心移动', {
+      fontFamily: UI_THEME.font, fontSize: '12px', color: UI_THEME.textMuted
+    }).setOrigin(0, 0.5).setDepth(42);
+    const joyBtn = createIndustrialButton(
+      this, 810, 420, 160, 40,
+      this.settings.showJoystick ? '已显示' : '已隐藏',
+      this.settings.showJoystick ? 'info' : 'ghost',
+      () => {
+        this.settings.showJoystick = !this.settings.showJoystick;
+        saveGameSettings(this.settings);
+        setMobileJoystickEnabled(this.settings.showJoystick);
+        this.touchFollow.active = false;
+        this.touchFollow.pointerId = null;
+        sound.unlock(); sound.pickup();
+        this.openSettings(returnTo);
+      },
+      { fontSize: 15, selected: this.settings.showJoystick, depth: 43 }
+    );
+
     const bestWave = loadBestWave();
     const recLabel = this.add.text(
-      370, 476,
+      370, 482,
       bestWave > 0 ? `最高波次  W${bestWave}` : '最高波次  暂无记录',
       {
         fontFamily: UI_THEME.font,
@@ -2444,7 +2516,7 @@ export class GameScene extends Phaser.Scene {
       }
     ).setOrigin(0, 0.5).setDepth(42);
     const recBtn = createIndustrialButton(
-      this, 810, 476, 160, 40,
+      this, 810, 482, 160, 40,
       bestWave <= 0 ? '暂无记录' : (this.confirmResetRecord ? '确认清空？' : '重置纪录'),
       bestWave <= 0 ? 'ghost' : (this.confirmResetRecord ? 'danger' : 'secondary'),
       () => {
@@ -2469,6 +2541,9 @@ export class GameScene extends Phaser.Scene {
       this.applySettings();
       saveGameSettings(this.settings);
       applyQualityMode(this.game, this.settings.highQuality);
+      setMobileJoystickEnabled(this.settings.showJoystick);
+      this.touchFollow.active = false;
+      this.touchFollow.pointerId = null;
       this.confirmResetRecord = false;
       this.muteBtn.setLabel(this.settings.muted ? '静音' : '音效');
       this.openSettings(returnTo);
@@ -2484,6 +2559,7 @@ export class GameScene extends Phaser.Scene {
       volLabel, barG, volMinus.container, volPlus.container,
       shLabel, shBarG, shMinus.container, shPlus.container,
       hqLabel, hqHint, hqBtn.container,
+      joyLabel, joyHint, joyBtn.container,
       recLabel, recBtn.container,
       resetBtn.container, doneBtn.container
     );

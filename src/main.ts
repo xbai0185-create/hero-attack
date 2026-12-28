@@ -3,7 +3,7 @@ import { BootScene } from './scenes/BootScene';
 import { GameOverScene } from './scenes/GameOverScene';
 import { GameScene } from './scenes/GameScene';
 import { MenuScene } from './scenes/MenuScene';
-import { applyQualityMode, enableCrispText, initMobileHud } from './utils/device';
+import { applyQualityMode, enableCrispText, initMobileHud, setMobileJoystickEnabled } from './utils/device';
 import { loadGameSettings } from './utils/ui';
 
 // 全局开启 2× 超采样清晰文字（不影响画布 1× 流畅性能）
@@ -52,5 +52,6 @@ window.addEventListener('orientationchange', refreshScale);
 window.addEventListener('resize', refreshScale);
 window.visualViewport?.addEventListener('resize', refreshScale);
 
-// 初始化触控设备专属大按钮 HUD
+// 初始化触控设备专属大按钮 HUD 并同步摇杆显示设置
 initMobileHud();
+setMobileJoystickEnabled(loadGameSettings().showJoystick);

@@ -2,7 +2,7 @@ import * as Phaser from 'phaser';
 import { Player } from '../objects/Player';
 import type { BossChapterDef, DifficultyId, GameSettings } from '../types/game';
 import { sound } from '../utils/audio';
-import { applyQualityMode, applyResponsiveCamera } from '../utils/device';
+import { applyQualityMode, applyResponsiveCamera, setMobileJoystickEnabled } from '../utils/device';
 import { coopNet } from '../utils/network';
 import {
   BOSS_CHAPTERS,
@@ -846,11 +846,11 @@ export class MenuScene extends Phaser.Scene {
     this.overlayObjects.push(title);
 
     // 音效开关
-    const muteLabel = this.add.text(370, 196, '全局音效', {
+    const muteLabel = this.add.text(370, 172, '全局音效', {
       fontFamily: UI_THEME.font, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.textPrimary
     }).setOrigin(0, 0.5).setDepth(32);
     const muteBtn = createIndustrialButton(
-      this, 810, 196, 160, 40,
+      this, 810, 172, 160, 40,
       this.settings.muted ? '已静音' : '已开启',
       this.settings.muted ? 'ghost' : 'info',
       () => {
@@ -865,19 +865,19 @@ export class MenuScene extends Phaser.Scene {
     this.overlayObjects.push(muteLabel, muteBtn.container);
 
     // 音量调节
-    const volLabel = this.add.text(370, 266, `主音量  ${Math.round(this.settings.volume * 100)}%`, {
+    const volLabel = this.add.text(370, 234, `主音量  ${Math.round(this.settings.volume * 100)}%`, {
       fontFamily: UI_THEME.font, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.accentCyanHex
     }).setOrigin(0, 0.5).setDepth(32);
     const barG = this.add.graphics().setDepth(31);
-    drawIndustrialGauge(barG, 550, 258, 220, 16, this.settings.volume, UI_THEME.accentCyan);
-    const volMinus = createIndustrialButton(this, 810, 266, 54, 34, '-10', 'secondary', () => {
+    drawIndustrialGauge(barG, 550, 226, 220, 16, this.settings.volume, UI_THEME.accentCyan);
+    const volMinus = createIndustrialButton(this, 810, 234, 54, 34, '-10', 'secondary', () => {
       this.settings.volume = Math.max(0, Math.round((this.settings.volume - 0.1) * 10) / 10);
       sound.setVolume(this.settings.volume);
       saveGameSettings(this.settings);
       sound.unlock(); sound.pickup();
       this.openSettings();
     }, { fontSize: 13, depth: 34 });
-    const volPlus = createIndustrialButton(this, 874, 266, 54, 34, '+10', 'secondary', () => {
+    const volPlus = createIndustrialButton(this, 874, 234, 54, 34, '+10', 'secondary', () => {
       this.settings.volume = Math.min(1, Math.round((this.settings.volume + 0.1) * 10) / 10);
       sound.setVolume(this.settings.volume);
       saveGameSettings(this.settings);
@@ -887,17 +887,17 @@ export class MenuScene extends Phaser.Scene {
     this.overlayObjects.push(volLabel, barG, volMinus.container, volPlus.container);
 
     // 震动倍率
-    const shLabel = this.add.text(370, 336, `震动倍率  ${Math.round(this.settings.shakeScale * 100)}%`, {
+    const shLabel = this.add.text(370, 296, `震动倍率  ${Math.round(this.settings.shakeScale * 100)}%`, {
       fontFamily: UI_THEME.font, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.accentOrangeHex
     }).setOrigin(0, 0.5).setDepth(32);
     const shBarG = this.add.graphics().setDepth(31);
-    drawIndustrialGauge(shBarG, 550, 328, 220, 16, this.settings.shakeScale / 2, UI_THEME.accentOrange);
-    const shMinus = createIndustrialButton(this, 810, 336, 54, 34, '-25', 'secondary', () => {
+    drawIndustrialGauge(shBarG, 550, 288, 220, 16, this.settings.shakeScale / 2, UI_THEME.accentOrange);
+    const shMinus = createIndustrialButton(this, 810, 296, 54, 34, '-25', 'secondary', () => {
       this.settings.shakeScale = Math.max(0, Math.round((this.settings.shakeScale - 0.25) * 100) / 100);
       saveGameSettings(this.settings);
       this.openSettings();
     }, { fontSize: 13, depth: 34 });
-    const shPlus = createIndustrialButton(this, 874, 336, 54, 34, '+25', 'secondary', () => {
+    const shPlus = createIndustrialButton(this, 874, 296, 54, 34, '+25', 'secondary', () => {
       this.settings.shakeScale = Math.min(2, Math.round((this.settings.shakeScale + 0.25) * 100) / 100);
       saveGameSettings(this.settings);
       this.openSettings();
@@ -905,14 +905,14 @@ export class MenuScene extends Phaser.Scene {
     this.overlayObjects.push(shLabel, shBarG, shMinus.container, shPlus.container);
 
     // 高画质模式（默认关闭）
-    const hqLabel = this.add.text(370, 406, '高画质模式', {
+    const hqLabel = this.add.text(370, 358, '高画质模式', {
       fontFamily: UI_THEME.font, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.textPrimary
     }).setOrigin(0, 0.5).setDepth(32);
-    const hqHint = this.add.text(550, 406, '手机上限 1.5× / PC 上限 2×', {
+    const hqHint = this.add.text(550, 358, '手机上限 1.5× / PC 上限 2×', {
       fontFamily: UI_THEME.font, fontSize: '12px', color: UI_THEME.textMuted
     }).setOrigin(0, 0.5).setDepth(32);
     const hqBtn = createIndustrialButton(
-      this, 810, 406, 160, 40,
+      this, 810, 358, 160, 40,
       this.settings.highQuality ? '已开启' : '已关闭',
       this.settings.highQuality ? 'info' : 'ghost',
       () => {
@@ -926,10 +926,32 @@ export class MenuScene extends Phaser.Scene {
     );
     this.overlayObjects.push(hqLabel, hqHint, hqBtn.container);
 
+    // 虚拟摇杆显示开关（开启：左半屏浮动摇杆；关闭：以角色为中心点移动）
+    const joyLabel = this.add.text(370, 420, '虚拟摇杆', {
+      fontFamily: UI_THEME.font, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.textPrimary
+    }).setOrigin(0, 0.5).setDepth(32);
+    const joyHint = this.add.text(550, 420, '开:左半屏浮动 / 关:角色中心移动', {
+      fontFamily: UI_THEME.font, fontSize: '12px', color: UI_THEME.textMuted
+    }).setOrigin(0, 0.5).setDepth(32);
+    const joyBtn = createIndustrialButton(
+      this, 810, 420, 160, 40,
+      this.settings.showJoystick ? '已显示' : '已隐藏',
+      this.settings.showJoystick ? 'info' : 'ghost',
+      () => {
+        this.settings.showJoystick = !this.settings.showJoystick;
+        saveGameSettings(this.settings);
+        setMobileJoystickEnabled(this.settings.showJoystick);
+        sound.unlock(); sound.pickup();
+        this.openSettings();
+      },
+      { fontSize: 15, selected: this.settings.showJoystick, depth: 34 }
+    );
+    this.overlayObjects.push(joyLabel, joyHint, joyBtn.container);
+
     // 最高波次存档重置（二次确认防误触）
     const bestWave = loadBestWave();
     const recLabel = this.add.text(
-      370, 476,
+      370, 482,
       bestWave > 0 ? `最高波次  W${bestWave}` : '最高波次  暂无记录',
       {
         fontFamily: UI_THEME.font,
@@ -939,7 +961,7 @@ export class MenuScene extends Phaser.Scene {
       }
     ).setOrigin(0, 0.5).setDepth(32);
     const recBtn = createIndustrialButton(
-      this, 810, 476, 160, 40,
+      this, 810, 482, 160, 40,
       bestWave <= 0 ? '暂无记录' : (this.confirmResetRecord ? '确认清空？' : '重置纪录'),
       bestWave <= 0 ? 'ghost' : (this.confirmResetRecord ? 'danger' : 'secondary'),
       () => {
@@ -966,6 +988,7 @@ export class MenuScene extends Phaser.Scene {
       sound.setVolume(this.settings.volume);
       saveGameSettings(this.settings);
       applyQualityMode(this.game, this.settings.highQuality);
+      setMobileJoystickEnabled(this.settings.showJoystick);
       this.confirmResetRecord = false;
       this.openSettings();
     }, { fontSize: 15, depth: 34 });

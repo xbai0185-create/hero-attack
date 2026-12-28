@@ -63,6 +63,7 @@ body.is-touch.in-game #mobile-hud {
   align-items: center;
   gap: 8px;
   pointer-events: auto;
+  z-index: 2;
 }
 
 .mb-btn {
@@ -105,21 +106,38 @@ body.is-touch.in-game #mobile-hud {
   border-color: #2d3038;
 }
 
-/* 常驻左下角虚拟摇杆（仅战斗中 mode=playing 显示，弹窗时自动隐藏以免挡住卡片） */
-#mobile-joystick {
+/* 左半屏浮动摇杆触控区（仅在开启摇杆且战斗中拦截左半屏按下，关闭时透传给画布以角色为中心移动） */
+#mobile-joystick-zone {
   position: fixed;
-  left: max(22px, env(safe-area-inset-left, 22px));
-  bottom: max(22px, env(safe-area-inset-bottom, 22px));
-  width: 122px;
-  height: 122px;
-  pointer-events: auto;
+  left: 0;
+  top: 0;
+  width: 50%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
   touch-action: none;
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity 0.14s ease;
 }
 
-body.is-touch.in-game.mode-playing #mobile-joystick {
+body.is-touch.in-game.mode-playing.joystick-on #mobile-joystick-zone {
+  pointer-events: auto;
+}
+
+/* 动态浮动虚拟摇杆（手指按下左半屏时固定出现在落点，松手隐藏） */
+#mobile-joystick {
+  position: fixed;
+  left: 25%;
+  top: 72%;
+  width: 122px;
+  height: 122px;
+  transform: translate3d(-50%, -50%, 0);
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.1s ease;
+}
+
+body.is-touch.in-game.mode-playing.joystick-on #mobile-joystick.active {
   opacity: 1;
   visibility: visible;
 }
@@ -192,15 +210,14 @@ body.is-touch.in-game.mode-playing #mobile-joystick {
 
 /* 竖屏手机专属排版 */
 @media (orientation: portrait) {
-  body.is-touch.in-game.mode-playing #mobile-hint {
+  body.is-touch.in-game.mode-playing.joystick-on #mobile-hint {
     display: block;
+    bottom: max(26px, env(safe-area-inset-bottom, 26px));
   }
 
   body.is-touch.in-game #mobile-joystick {
     width: 136px;
     height: 136px;
-    left: max(24px, env(safe-area-inset-left, 24px));
-    bottom: max(26px, env(safe-area-inset-bottom, 26px));
   }
 
   body.is-touch.in-game #mobile-actions {
@@ -224,8 +241,6 @@ body.is-touch.in-game.mode-playing #mobile-joystick {
   body.is-touch.in-game #mobile-joystick {
     width: 108px;
     height: 108px;
-    left: max(18px, env(safe-area-inset-left, 18px));
-    bottom: max(14px, env(safe-area-inset-bottom, 14px));
   }
 
   .mj-knob {

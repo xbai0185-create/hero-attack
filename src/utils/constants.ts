@@ -87,7 +87,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   muted: false,
   volume: 0.9,
   shakeScale: 1.0,
-  highQuality: false
+  highQuality: false,
+  showJoystick: true
 };
 
 /** 角色池（当前仅科技天才可用，数值与原版完全一致；其余为未解锁预览） */
