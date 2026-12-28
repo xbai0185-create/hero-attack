@@ -148,6 +148,18 @@ let lastMode = '';
 let lastMuted = false;
 let lastTraining = false;
 let initialized = false;
+let resetMobileStickFn: (() => void) | null = null;
+
+/** 重置移动端虚拟摇杆状态（弹窗弹出、切后台或退出场景时调用，防止卡死/自动跑） */
+export function resetMobileJoystick(): void {
+  if (resetMobileStickFn) {
+    resetMobileStickFn();
+    return;
+  }
+  mobileInput.active = false;
+  mobileInput.mx = 0;
+  mobileInput.my = 0;
+}
 
 /** 判断当前设备是否主要为触控设备 */
 export function isTouchDevice(): boolean {
@@ -254,9 +266,7 @@ export function bindHudBridge(handlers: HudBridgeHandlers, isTraining: boolean, 
 /** 解绑 GameScene 并重置摇杆状态 */
 export function unbindHudBridge(): void {
   hudHandlers = null;
-  mobileInput.active = false;
-  mobileInput.mx = 0;
-  mobileInput.my = 0;
+  resetMobileJoystick();
   lastMode = '';
   if (typeof document !== 'undefined') {
     document.body.classList.remove('in-game', 'mode-playing');
@@ -267,9 +277,14 @@ export function unbindHudBridge(): void {
 export function syncHudState(mode: string, muted: boolean, training: boolean): void {
   if (typeof document === 'undefined') return;
   if (mode === lastMode && muted === lastMuted && training === lastTraining) return;
+  const prevMode = lastMode;
   lastMode = mode;
   lastMuted = muted;
   lastTraining = training;
+
+  if (prevMode === 'playing' && mode !== 'playing') {
+    resetMobileJoystick();
+  }
 
   document.body.classList.toggle('mode-playing', mode === 'playing');
 
@@ -304,7 +319,7 @@ export function initMobileHud(): void {
   document.getElementById('mb-mute')?.addEventListener('click', () => hudHandlers?.onMute());
   document.getElementById('mb-train')?.addEventListener('click', () => hudHandlers?.onTraining());
 
-  // 常驻固定虚拟摇杆（Pointer Capture，多指不冲突，滑出圆环也不丢追踪）
+  // 常驻固定虚拟摇杆（Pointer Capture + 丢失捕获/切后台/弹窗自动归位）
   const stick = document.getElementById('mobile-joystick');
   const knob = document.getElementById('mj-knob');
   if (!stick || !knob) return;
@@ -312,16 +327,26 @@ export function initMobileHud(): void {
   let activeId: number | null = null;
 
   const resetStick = () => {
+    const prevId = activeId;
     activeId = null;
+    if (prevId !== null && stick.hasPointerCapture?.(prevId)) {
+      try {
+        stick.releasePointerCapture(prevId);
+      } catch {
+        // 忽略已失效指针释放异常
+      }
+    }
     mobileInput.active = false;
     mobileInput.mx = 0;
     mobileInput.my = 0;
     stick.classList.remove('active');
-    knob.style.transform = 'translate(-50%, -50%)';
+    knob.style.transform = 'translate3d(0px, 0px, 0px)';
   };
+  resetMobileStickFn = resetStick;
 
   const updateStick = (clientX: number, clientY: number) => {
     const rect = stick.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
     const maxR = Math.max(24, rect.width * 0.34);
@@ -333,7 +358,8 @@ export function initMobileHud(): void {
     const ox = Math.cos(angle) * clamped;
     const oy = Math.sin(angle) * clamped;
 
-    knob.style.transform = `translate(calc(-50% + ${ox.toFixed(1)}px), calc(-50% + ${oy.toFixed(1)}px))`;
+    // 纯像素 translate3d，避免部分手机浏览器 calc(-50% + px) 合成层偏移
+    knob.style.transform = `translate3d(${ox.toFixed(1)}px, ${oy.toFixed(1)}px, 0px)`;
     const norm = clamped / maxR;
     if (norm > 0.14) {
       mobileInput.active = true;
@@ -352,7 +378,11 @@ export function initMobileHud(): void {
     e.stopPropagation();
     activeId = e.pointerId;
     stick.classList.add('active');
-    stick.setPointerCapture?.(e.pointerId);
+    try {
+      stick.setPointerCapture?.(e.pointerId);
+    } catch {
+      // 部分旧版 WebView 不支持 setPointerCapture，静默降级
+    }
     updateStick(e.clientX, e.clientY);
   });
 
@@ -368,5 +398,9 @@ export function initMobileHud(): void {
   };
   stick.addEventListener('pointerup', endStick);
   stick.addEventListener('pointercancel', endStick);
+  stick.addEventListener('lostpointercapture', endStick);
   window.addEventListener('blur', resetStick);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) resetStick();
+  });
 }

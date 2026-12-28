@@ -727,6 +727,8 @@ export class GameScene extends Phaser.Scene {
     };
 
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      // 触控设备已有常驻 DOM 摇杆，忽略画布上的隐形手指拖拽以免冲突
+      if (this.isTouch && pointer.wasTouch) return;
       const wp = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
       if (this.mode !== 'playing' || wp.y < 78) return;
       if (!pointer.wasTouch && pointer.button !== 0) return;
