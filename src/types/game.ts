@@ -14,7 +14,7 @@ export type WeaponId =
   | 'laser';
 export type WeaponTag = '科技' | '雷电' | '震荡' | '爆破' | '穿透' | '极寒';
 export type WeaponTier = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
-export type EnemyKind = 'chaser' | 'dasher' | 'tank' | 'shooter' | 'boss';
+export type EnemyKind = 'chaser' | 'dasher' | 'tank' | 'shooter' | 'bomber' | 'shielder' | 'boss';
 export type PickupKind = 'gear' | 'heal';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'warning' | 'info' | 'ghost' | 'danger';
@@ -142,6 +142,14 @@ export interface EquippedWeapon {
   kick: number;
   x: number;
   y: number;
+  /** Phase 1: 无人机目标缓存与节流计时 */
+  droneScanCd?: number;
+  droneTargetX?: number;
+  droneTargetY?: number;
+  droneHasTarget?: boolean;
+  /** Phase 1: 无人机击杀过载 / 脉冲护盾周期震荡 */
+  overdriveTimer?: number;
+  passivePulseCd?: number;
 }
 
 export interface ItemDef {

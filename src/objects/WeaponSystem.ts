@@ -1,6 +1,6 @@
 import * as Phaser from 'phaser';
 import type { EquippedWeapon, WeaponId, WeaponTag, WeaponTier } from '../types/game';
-import { MAX_WEAPON_TIER, MAX_WEAPONS, TIER_COLORS, WEAPON_DEFS } from '../utils/constants';
+import { MAX_WEAPON_TIER, MAX_WEAPONS, PHASE1_CONFIG, TIER_COLORS, WEAPON_DEFS } from '../utils/constants';
 
 export interface PlayerBullet {
   defId: WeaponId;
@@ -18,6 +18,12 @@ export interface PlayerBullet {
   splash: number;
   pierce: number;
   hitSet: Set<object>;
+  /** Phase 1: 导弹碎甲易伤倍率 / 掌心炮穿透溅射 / 子母微弹标记 / 无人机引用 */
+  shredMult?: number;
+  pierceSplash?: number;
+  isCluster?: boolean;
+  weaponRef?: EquippedWeapon;
+  weaponTier?: number;
 }
 
 export interface Particle {
@@ -171,7 +177,10 @@ export class WeaponSystem {
     dirAngle: number | null = null,
     spread = Math.PI * 2
   ): void {
-    for (let i = 0; i < count; i++) {
+    const budget = PHASE1_CONFIG.caps.maxParticles - this.particles.length;
+    if (budget <= 0) return;
+    const actualCount = Math.min(count, budget);
+    for (let i = 0; i < actualCount; i++) {
       const a = dirAngle === null ? Math.random() * Math.PI * 2 : dirAngle + (Math.random() - 0.5) * spread;
       const sp = (0.45 + Math.random() * 0.85) * speed;
       const life = 0.2 + Math.random() * 0.24;
@@ -196,13 +205,13 @@ export class WeaponSystem {
     this.particles = this.particles.filter(p => p.life > 0);
 
     for (const l of this.lightnings) l.life -= dt;
-    this.lightnings = this.lightnings.filter(l => l.life > 0);
+    this.lightnings = this.lightnings.filter(l => l.life > 0).slice(-PHASE1_CONFIG.caps.maxLightnings);
 
     for (const s of this.slashes) s.life -= dt;
-    this.slashes = this.slashes.filter(s => s.life > 0);
+    this.slashes = this.slashes.filter(s => s.life > 0).slice(-PHASE1_CONFIG.caps.maxSlashes);
 
     for (const b of this.beams) b.life -= dt;
-    this.beams = this.beams.filter(b => b.life > 0);
+    this.beams = this.beams.filter(b => b.life > 0).slice(-PHASE1_CONFIG.caps.maxBeams);
   }
 
   public drawWeapons(g: Phaser.GameObjects.Graphics): void {
@@ -239,17 +248,47 @@ export class WeaponSystem {
       g.strokePath();
     }
 
-    // 闪电链
+    // 闪电链（外层琥珀辉光 + 3 段锯齿亮芯，连锁传导清晰可读）
     for (const l of this.lightnings) {
       const alpha = Math.max(0, l.life / 0.16);
-      const mx = (l.x1 + l.x2) / 2 + (Math.random() - 0.5) * 20;
-      const my = (l.y1 + l.y2) / 2 + (Math.random() - 0.5) * 20;
-      g.lineStyle(4, 0xffbe3b, alpha);
+      const dx = l.x2 - l.x1;
+      const dy = l.y2 - l.y1;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const j1 = (Math.random() - 0.5) * 20;
+      const j2 = (Math.random() - 0.5) * 20;
+      const p1x = l.x1 + dx * 0.33 + nx * j1;
+      const p1y = l.y1 + dy * 0.33 + ny * j1;
+      const p2x = l.x1 + dx * 0.66 + nx * j2;
+      const p2y = l.y1 + dy * 0.66 + ny * j2;
+
+      g.lineStyle(7, 0xfacc15, alpha * 0.32);
       g.beginPath();
       g.moveTo(l.x1, l.y1);
-      g.lineTo(mx, my);
+      g.lineTo(p1x, p1y);
+      g.lineTo(p2x, p2y);
       g.lineTo(l.x2, l.y2);
       g.strokePath();
+
+      g.lineStyle(3.2, 0xfde047, alpha);
+      g.beginPath();
+      g.moveTo(l.x1, l.y1);
+      g.lineTo(p1x, p1y);
+      g.lineTo(p2x, p2y);
+      g.lineTo(l.x2, l.y2);
+      g.strokePath();
+
+      g.lineStyle(1.4, 0xffffff, alpha);
+      g.beginPath();
+      g.moveTo(l.x1, l.y1);
+      g.lineTo(p1x, p1y);
+      g.lineTo(p2x, p2y);
+      g.lineTo(l.x2, l.y2);
+      g.strokePath();
+
+      g.fillStyle(0xfef08a, alpha * 0.9);
+      g.fillCircle(l.x2, l.y2, 5.5 * alpha);
     }
 
     // 玩家子弹

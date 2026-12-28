@@ -1,4 +1,5 @@
 import Peer, { type DataConnection } from 'peerjs';
+import type { EnemyKind } from '../types/game';
 
 export type CoopRole = 'solo' | 'host' | 'guest';
 
@@ -30,7 +31,7 @@ export interface NetSnapshotPlayer {
 }
 
 export interface NetSnapshotEnemy {
-  t: 'chaser' | 'dasher' | 'tank' | 'shooter' | 'boss';
+  t: EnemyKind;
   bt?: 'mid' | 'final';
   x: number;
   y: number;

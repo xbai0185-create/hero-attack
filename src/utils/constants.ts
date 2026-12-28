@@ -313,6 +313,88 @@ export const FEEL_CONFIG: FeelConfig = {
   }
 };
 
+/** Phase 1 核心战斗重做配置（集中管理所有流派、机制怪与性能护栏） */
+export const PHASE1_CONFIG = {
+  /** 雷电连锁流 */
+  arc: {
+    shockDuration: 3.2,
+    shockLightningMult: 1.25,
+    shockOtherMult: 1.12,
+    shieldBreakerMult: 1.4,
+    maxChainJumps: 10,
+    baseChainRange: 225,
+    tier7ChainRange: 265,
+    deathChainTier: 4,
+    deathChainTargets: 2,
+    deathChainRadius: 170,
+    deathChainDmgRatio: 0.72
+  },
+  /** 爆破清屏流 & 任务 D 连锁引爆 */
+  blast: {
+    shredDuration: 4.0,
+    shredTier3Mult: 1.22,
+    shredTier7Mult: 1.35,
+    clusterTier: 7,
+    killBlastChance: 0.32,
+    killBlastRadius: 102,
+    killBlastDmgRatio: 0.58,
+    killBlastMaxDepth: 1,
+    killBlastMaxPerSec: 8,
+    maxExplosionDmgCap: 2200
+  },
+  /** 无人机召唤流 */
+  drone: {
+    targetScanInterval: 0.12,
+    executeTier: 3,
+    executeHpRatioT3: 0.30,
+    executeMultT3: 1.38,
+    executeHpRatioT7: 0.38,
+    executeMultT7: 1.60,
+    overdriveTier: 4,
+    overdriveDuration: 2.5,
+    overdriveAtkMult: 1.40
+  },
+  /** 掌心激光炮 / 脉冲护盾质变 */
+  repulsor: {
+    pierceSplashTier: 3,
+    pierceSplashRadius: 52,
+    pierceSplashRatio: 0.45,
+    dualShotTier: 7
+  },
+  baton: {
+    passivePulseTier: 3,
+    passivePulseCd: 2.6,
+    passivePulseCdT7: 1.9
+  },
+  /** 机制怪：自爆电容怪 */
+  bomber: {
+    minWave: 4,
+    triggerDist: 76,
+    fuseDuration: 0.95,
+    deathFuseDuration: 0.85,
+    blastRadius: 108,
+    playerDmgMult: 1.55,
+    enemyFriendlyBase: 36,
+    enemyFriendlyHpRatio: 1.25
+  },
+  /** 机制怪：护盾支援怪 */
+  shielder: {
+    minWave: 5,
+    auraRadius: 160,
+    nonLightningDmgMult: 0.65,
+    scanInterval: 0.12
+  },
+  /** 性能护栏 */
+  caps: {
+    maxParticles: 420,
+    maxLightnings: 60,
+    maxBeams: 30,
+    maxSlashes: 36,
+    maxKillRings: 42,
+    maxFloatTexts: 72
+  }
+} as const;
+
 export const INITIAL_PLAYER_STATS: PlayerStats = {
   hp: 65,
   maxHp: 65,
@@ -345,7 +427,7 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     id: 'repulsor',
     name: '掌心激光炮',
     tags: ['科技', '穿透'],
-    desc: '高速发射蓝色能量弹，高阶穿透敌人',
+    desc: '高速能量弹；III阶穿透迸裂，VII阶双发齐射',
     baseDmg: 11,
     cooldown: 0.48,
     range: 420,
@@ -358,7 +440,7 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     id: 'missile',
     name: '追踪微导弹',
     tags: ['爆破', '科技'],
-    desc: '自动追踪并引发大范围工业爆破',
+    desc: '追踪爆破；III阶碎甲易伤，VII阶追加子母微弹',
     baseDmg: 18,
     cooldown: 1.08,
     range: 480,
@@ -372,7 +454,7 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     id: 'drone',
     name: '浮游无人机',
     tags: ['科技', '穿透'],
-    desc: '在身边自由盘旋的小飞行器，主动追击残血怪',
+    desc: '自动追击残血；III阶斩杀增伤，IV阶击杀过载连射',
     baseDmg: 7,
     cooldown: 0.24,
     range: 420,
@@ -386,7 +468,7 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     id: 'arc',
     name: '电弧法杖',
     tags: ['雷电', '科技'],
-    desc: 'Y 字避雷法杖，释放闪电链弹跳破盾（非法师 60% 伤）',
+    desc: '闪电链感电破盾；IV阶击杀二次传导（非法师 60% 伤）',
     baseDmg: 15,
     cooldown: 0.82,
     range: 410,
@@ -400,7 +482,7 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     id: 'baton',
     name: '脉冲护盾',
     tags: ['震荡', '科技'],
-    desc: '弧形护盾护体，每次受击炸出全向脉冲冲击波',
+    desc: '受击反震脉冲；III阶起周期自动释放震荡环',
     baseDmg: 24,
     cooldown: 0.6,
     range: 210,

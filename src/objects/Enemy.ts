@@ -1,6 +1,6 @@
 import * as Phaser from 'phaser';
 import type { BossTier, DifficultyDef, EnemyKind } from '../types/game';
-import { clamp, DIFFICULTY_POOL, FEEL_CONFIG } from '../utils/constants';
+import { clamp, DIFFICULTY_POOL, FEEL_CONFIG, PHASE1_CONFIG } from '../utils/constants';
 
 export interface EnemyBullet {
   x: number;
@@ -119,6 +119,16 @@ export class Enemy {
   private skillGcd = 1.1;
   private stunTimer = 0;
 
+  // Phase 1: 异常状态与机制怪状态
+  public shockTimer = 0;
+  public shredTimer = 0;
+  public shredMult = 1;
+  public auraShielded = false;
+  public fuseState: 'none' | 'arming' | 'exploded' = 'none';
+  public fuseTimer = 0;
+  public fuseMax = 0.95;
+  public deathFuse = false;
+
   // 环形弹幕变体状态
   private ringPatternStep = 0;
   private followUpVolleyCd = 0;
@@ -200,46 +210,90 @@ export class Enemy {
       ? 1 + (wave - 1) * 0.21 + Math.pow(wave - 1, 2) * 0.003
       : (1 + 19 * 0.21 + Math.pow(19, 2) * 0.003) * Math.pow(1.09, wave - 20);
 
-    const table = {
-      chaser:  { name: '追击怪',   r: 17, hp: 18, speed: 90,  dmg: 7,  gears: 2, xp: 3, color: 0xcbd5e1, eye: 0xff4757, cd: 0 },
-      dasher:  { name: '冲锋快怪', r: 14, hp: 13, speed: 145, dmg: 6,  gears: 2, xp: 3, color: 0xffd1d6, eye: 0xff2e4c, cd: 0 },
-      tank:    { name: '重甲肉盾', r: 24, hp: 52, speed: 63,  dmg: 11, gears: 5, xp: 6, color: 0x94a3b8, eye: 0xff6b35, cd: 0 },
-      shooter: { name: '远程射手', r: 19, hp: 28, speed: 74,  dmg: 8,  gears: 4, xp: 5, color: 0xc4b5fd, eye: 0xff385c, cd: 1.9 + Math.random() }
-    }[type];
+    const table: Record<Exclude<EnemyKind, 'boss'>, { name: string; r: number; hp: number; speed: number; dmg: number; gears: number; xp: number; color: number; eye: number; cd: number }> = {
+      chaser:   { name: '追击怪',     r: 17, hp: 18, speed: 90,  dmg: 7,  gears: 2, xp: 3, color: 0xcbd5e1, eye: 0xff4757, cd: 0 },
+      dasher:   { name: '冲锋快怪',   r: 14, hp: 13, speed: 145, dmg: 6,  gears: 2, xp: 3, color: 0xffd1d6, eye: 0xff2e4c, cd: 0 },
+      tank:     { name: '重甲肉盾',   r: 24, hp: 52, speed: 63,  dmg: 11, gears: 5, xp: 6, color: 0x94a3b8, eye: 0xff6b35, cd: 0 },
+      shooter:  { name: '远程射手',   r: 19, hp: 28, speed: 74,  dmg: 8,  gears: 4, xp: 5, color: 0xc4b5fd, eye: 0xff385c, cd: 1.9 + Math.random() },
+      bomber:   { name: '自爆电容怪', r: 16, hp: 16, speed: 118, dmg: 9,  gears: 3, xp: 4, color: 0xfdba74, eye: 0xff1e42, cd: 0 },
+      shielder: { name: '护盾支援怪', r: 18, hp: 24, speed: 70,  dmg: 6,  gears: 4, xp: 5, color: 0x67e8f9, eye: 0x0284c7, cd: 0 }
+    };
+    const cfg = table[type];
 
     // 安全区内移速封顶 +42%，越界怪可额外叠加 outSpeedMult 以压制风筝走位
     const speedGrowth = Math.min(1.42, 1 + (wave - 1) * 0.025);
 
-    this.displayName = table.name;
-    this.r = table.r;
-    this.baseMaxHp = Math.round(table.hp * scaleHp * diff.hpMult * outHpMult);
+    this.displayName = cfg.name;
+    this.r = cfg.r;
+    this.baseMaxHp = Math.round(cfg.hp * scaleHp * diff.hpMult * outHpMult);
     this.maxHp = Math.max(1, Math.round(this.baseMaxHp * hpMult));
     this.hp = this.maxHp;
-    this.speed = Math.round(table.speed * speedGrowth * Math.min(diff.speedMult, 1.16) * outSpeedMult);
-    this.dmg = Math.round((table.dmg + Math.floor((wave - 1) * 1.15)) * diff.dmgMult * outDmgMult);
-    this.gears = table.gears;
-    this.xp = table.xp;
-    this.color = table.color;
-    this.eyeColor = table.eye;
-    this.shootCd = table.cd;
+    this.speed = Math.round(cfg.speed * speedGrowth * Math.min(diff.speedMult, 1.16) * outSpeedMult);
+    this.dmg = Math.round((cfg.dmg + Math.floor((wave - 1) * 1.15)) * diff.dmgMult * outDmgMult);
+    this.gears = cfg.gears;
+    this.xp = cfg.xp;
+    this.color = cfg.color;
+    this.eyeColor = cfg.eye;
+    this.shootCd = cfg.cd;
     this.spawnWarn = 0.45;
   }
 
-  public applyHit(dmg: number, knockX: number, knockY: number): number {
+  public applyShock(seconds: number): void {
+    this.shockTimer = Math.max(this.shockTimer, seconds);
+  }
+
+  public applyShred(seconds: number, mult: number): void {
+    this.shredTimer = Math.max(this.shredTimer, seconds);
+    this.shredMult = Math.max(this.shredMult, mult);
+  }
+
+  public triggerBomberFuse(duration: number, isDeathFuse = false): void {
+    if (this.type !== 'bomber' || this.fuseState !== 'none') return;
+    this.fuseState = 'arming';
+    this.fuseMax = duration;
+    this.fuseTimer = duration;
+    this.deathFuse = isDeathFuse;
+  }
+
+  public applyHit(dmg: number, knockX: number, knockY: number, opts?: { isLightning?: boolean }): number {
     let actualDmg = dmg;
+    const isLightning = Boolean(opts?.isLightning);
+
+    // 碎甲/易伤状态
+    if (this.shredTimer > 0) {
+      actualDmg *= this.shredMult;
+    }
+
+    // 感电状态
+    if (this.shockTimer > 0) {
+      actualDmg *= isLightning ? PHASE1_CONFIG.arc.shockLightningMult : PHASE1_CONFIG.arc.shockOtherMult;
+    }
+
+    // 护盾支援怪光环与雷电克制（软弱点原则：非雷电减伤 35%，雷电无视减伤并额外破盾增伤）
+    if (this.type !== 'boss') {
+      if (this.auraShielded || this.type === 'shielder') {
+        if (isLightning) {
+          actualDmg *= PHASE1_CONFIG.arc.shieldBreakerMult;
+        } else if (this.auraShielded) {
+          actualDmg *= PHASE1_CONFIG.shielder.nonLightningDmgMult;
+        }
+      }
+    }
+
     if (this.type === 'boss') {
       const isFinal = this.bossTier === 'final';
       if (this.paralyzeTimer > 0) {
         // 供能信标全破防瘫痪期间：易伤 +25%
-        actualDmg = Math.max(1, Math.round(dmg * 1.25));
+        actualDmg *= 1.25;
       } else if (this.shielded) {
         // 供能信标存活期间：奥创雏形 50% 减伤 / 超级奥创丸 60% 减伤
-        actualDmg = Math.max(1, Math.round(dmg * (isFinal ? 0.4 : 0.5)));
+        actualDmg *= isFinal ? 0.4 : 0.5;
       } else {
         // 常驻基础减伤：奥创雏形 20% / 超级奥创丸 30%
-        actualDmg = Math.max(1, Math.round(dmg * (isFinal ? 0.7 : 0.8)));
+        actualDmg *= isFinal ? 0.7 : 0.8;
       }
     }
+    actualDmg = Math.max(1, Math.round(actualDmg));
     this.hp -= actualDmg;
     this.flash = FEEL_CONFIG.visual.enemyFlashSec;
     this.squash = FEEL_CONFIG.visual.squashScale;
@@ -358,6 +412,11 @@ export class Enemy {
     this.wobble += dt * (this.phase === 2 ? 11 : 7);
     if (this.flash > 0) this.flash = Math.max(0, this.flash - dt);
     if (this.squash > 0) this.squash = Math.max(0, this.squash - dt * FEEL_CONFIG.visual.squashDecay);
+    if (this.shockTimer > 0) this.shockTimer = Math.max(0, this.shockTimer - dt);
+    if (this.shredTimer > 0) {
+      this.shredTimer = Math.max(0, this.shredTimer - dt);
+      if (this.shredTimer <= 0) this.shredMult = 1;
+    }
 
     // 平滑指数缓动击退衰减
     const kbDamp = Math.pow(FEEL_CONFIG.knockback.easeDecay, dt);
@@ -435,8 +494,24 @@ export class Enemy {
       return;
     }
 
-    // 常规移动
-    const moveScale = this.type === 'shooter' && dist < 240 ? 0.25 : 1;
+    // 自爆电容怪：接近玩家自动引信，引信期间大幅减速以便玩家走位躲避
+    if (this.type === 'bomber') {
+      if (this.fuseState === 'none' && dist <= PHASE1_CONFIG.bomber.triggerDist) {
+        this.triggerBomberFuse(PHASE1_CONFIG.bomber.fuseDuration, false);
+      }
+      if (this.fuseState === 'arming') {
+        this.x += ((dx / dist) * this.speed * 0.28 + this.vx) * dt;
+        this.y += ((dy / dist) * this.speed * 0.28 + this.vy) * dt;
+        return;
+      }
+    }
+
+    // 常规移动（护盾支援怪尽量保持中后排距离）
+    const moveScale = this.type === 'shooter' && dist < 240
+      ? 0.25
+      : this.type === 'shielder' && dist < 195
+        ? 0.2
+        : 1;
     this.x += ((dx / dist) * this.speed * moveScale + this.vx) * dt;
     this.y += ((dy / dist) * this.speed * moveScale + this.vy) * dt;
 
@@ -694,6 +769,67 @@ export class Enemy {
         g.fillRoundedRect(cx - 10, cy - 4, 7, 5, 2);
         g.fillRoundedRect(cx + 3, cy - 4, 7, 5, 2);
       }
+      this.drawStatusOverlays(g, cx, cy, animT);
+      return;
+    }
+
+    if (this.type === 'bomber') {
+      const arming = this.fuseState === 'arming';
+      const pulse = arming ? 0.5 + Math.sin(animT * 36) * 0.5 : 0.25 + Math.sin(animT * 8) * 0.2;
+      const bodyCol = flashed ? 0xffffff : arming && pulse > 0.65 ? 0xff4757 : this.color;
+
+      // 电容外圈警告光
+      g.fillStyle(0xff4757, arming ? 0.22 : 0.09);
+      g.fillCircle(cx, cy, this.r + (arming ? 8 : 4));
+
+      // 圆形炸弹电容机身
+      g.fillStyle(bodyCol, 1);
+      g.lineStyle(2.8, arming ? 0xfef08a : 0x7c2d12, 1);
+      g.fillCircle(cx, cy, rx * 0.96);
+      g.strokeCircle(cx, cy, rx * 0.96);
+      if (!flashed) {
+        // 顶部引信棒
+        g.lineStyle(3, 0x334155, 1);
+        g.lineBetween(cx, cy - ry * 0.9, cx, cy - ry - 7);
+        g.fillStyle(arming ? 0xfef08a : 0xff1e42, 1);
+        g.fillCircle(cx, cy - ry - 9, arming ? 5 : 3.5);
+        // 电容芯灯
+        g.fillStyle(0x1e293b, 1);
+        g.fillRoundedRect(cx - 9, cy - 5, 18, 10, 4);
+        g.fillStyle(arming ? 0xfef08a : 0xff1e42, 1);
+        g.fillCircle(cx, cy, 4);
+      }
+      this.drawStatusOverlays(g, cx, cy, animT);
+      return;
+    }
+
+    if (this.type === 'shielder') {
+      const pulse = 0.22 + Math.sin(animT * 6) * 0.08;
+      // 护盾支援光环（低饱和、清晰可读）
+      g.fillStyle(0x22d3ee, 0.045);
+      g.fillCircle(cx, cy, PHASE1_CONFIG.shielder.auraRadius);
+      g.lineStyle(2, 0x22d3ee, pulse + 0.16);
+      g.strokeCircle(cx, cy, PHASE1_CONFIG.shielder.auraRadius);
+
+      // 菱形护盾发生器机身
+      g.fillStyle(fillCol, 1);
+      g.lineStyle(2.8, flashed ? 0xffffff : 0x0e7490, 1);
+      g.beginPath();
+      g.moveTo(cx, cy - ry * 1.15);
+      g.lineTo(cx + rx * 1.05, cy);
+      g.lineTo(cx, cy + ry * 1.15);
+      g.lineTo(cx - rx * 1.05, cy);
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+
+      if (!flashed) {
+        g.fillStyle(0x0c4a6e, 1);
+        g.fillCircle(cx, cy, 8);
+        g.fillStyle(0x38bdf8, 1);
+        g.fillCircle(cx, cy, 4.5);
+      }
+      this.drawStatusOverlays(g, cx, cy, animT);
       return;
     }
 
@@ -709,6 +845,7 @@ export class Enemy {
         g.fillCircle(cx - 4.5, cy - 0.5, 2.8);
         g.fillCircle(cx + 4.5, cy - 0.5, 2.8);
       }
+      this.drawStatusOverlays(g, cx, cy, animT);
       return;
     }
 
@@ -728,6 +865,33 @@ export class Enemy {
       g.fillStyle(this.eyeColor, 1);
       g.fillEllipse(cx - 5, cy, 6.4, 4.8);
       g.fillEllipse(cx + 5, cy, 6.4, 4.8);
+    }
+    this.drawStatusOverlays(g, cx, cy, animT);
+  }
+
+  private drawStatusOverlays(g: Phaser.GameObjects.Graphics, cx: number, cy: number, animT: number): void {
+    // 护盾支援怪保护环
+    if (this.auraShielded && this.type !== 'boss') {
+      g.lineStyle(2.2, 0x38bdf8, 0.72 + Math.sin(animT * 10) * 0.18);
+      g.strokeCircle(cx, cy, this.r + 5);
+    }
+    // 感电状态（黄电弧火花）
+    if (this.shockTimer > 0) {
+      const a1 = animT * 16;
+      g.lineStyle(2, 0xfde047, 0.9);
+      g.lineBetween(
+        cx + Math.cos(a1) * (this.r + 2),
+        cy + Math.sin(a1) * (this.r + 2),
+        cx + Math.cos(a1 + 0.9) * (this.r + 6),
+        cy + Math.sin(a1 + 0.9) * (this.r + 6)
+      );
+    }
+    // 碎甲/易伤标记（头顶橙色小菱形）
+    if (this.shredTimer > 0) {
+      const ty = cy - this.r - 12;
+      g.fillStyle(0xf97316, 0.95);
+      g.fillTriangle(cx, ty - 5, cx + 5, ty, cx - 5, ty);
+      g.fillTriangle(cx, ty + 5, cx + 5, ty, cx - 5, ty);
     }
   }
 }
