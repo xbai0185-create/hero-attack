@@ -259,6 +259,7 @@ export class GameScene extends Phaser.Scene {
   private coopAvatarCache = new Map<string, Player>();
   private guestWeaponDrawSys = new WeaponSystem();
   private guestEnemyCache = new Map<string, Enemy>();
+  private readonly emptyHitSet = new Set<object>();
   private guestPickupGear = new Pickup('gear', 0, 0, 1, 0);
   private guestPickupHeal = new Pickup('heal', 0, 0, 1, 0);
   private guestBeaconDraw = new EnergyBeacon(0, 0);
@@ -545,10 +546,20 @@ export class GameScene extends Phaser.Scene {
             this.localReviveProgress = me.reviveProgress;
           }
 
-          // 客机播放房主同步过来的伤害飘字、音效与轻微震屏反馈
+          // 客机播放房主同步过来的伤害飘字、音效与轻微震屏反馈（限制单包飘字数防止 W8+ WebGL 纹理卡顿）
           if (Array.isArray(msg.floats) && this.mode === 'playing') {
+            let spawned = 0;
             for (const ft of msg.floats) {
-              this.spawnText(ft.x, ft.y, ft.t, ft.c, ft.s ?? 14, Boolean(ft.p));
+              if (!ft.p) continue;
+              if (spawned >= 4) break;
+              this.spawnText(ft.x, ft.y, ft.t, ft.c, ft.s ?? 14, true);
+              spawned += 1;
+            }
+            for (const ft of msg.floats) {
+              if (ft.p) continue;
+              if (spawned >= 4) break;
+              this.spawnText(ft.x, ft.y, ft.t, ft.c, ft.s ?? 14, false);
+              spawned += 1;
             }
           }
           if (Array.isArray(msg.sfx) && this.mode === 'playing') {
@@ -1307,6 +1318,8 @@ export class GameScene extends Phaser.Scene {
 
   private spawnText(x: number, y: number, txt: string, color: string = UI_THEME.textPrimary, size = 16, pop = false): void {
     // 高密度连锁时限制单帧新建 Phaser.Text 数量，防止 WebGL 纹理重建掉帧
+    const guestHardCap = this.coopRole === 'guest' ? 6 : 12;
+    if (this.frameFloatTextCount >= guestHardCap) return;
     if (!pop && this.frameFloatTextCount >= PHASE1_CONFIG.caps.maxNewFloatTextsPerFrame) return;
     this.frameFloatTextCount += 1;
     if (this.floatTexts.length >= PHASE1_CONFIG.caps.maxFloatTexts) {
@@ -1328,17 +1341,31 @@ export class GameScene extends Phaser.Scene {
     this.floatTexts.push({ obj, wx: x, wy: y, life: 0.62, maxLife: 0.62 });
   }
 
-  private queueCoopFloat(x: number, y: number, t: string, c: string, s = 14, p = false): void {
+  private queueCoopFloat(x: number, y: number, t: string, c: string, s = 14, p = false, force = false): void {
     if (this.coopRole !== 'host' || this.remotePlayers.length === 0) return;
+    const item: NetSnapshotFloatText = { x: Math.round(x), y: Math.round(y), t, c, s, p: (p || force) ? true : undefined };
+    if (force) {
+      // 玩家自身关键状态（受伤、护盾、拾取、倒地、复活）插到队首，确保不被敌伤飘字挤掉
+      this.coopPendingFloats.unshift(item);
+      if (this.coopPendingFloats.length > 32) this.coopPendingFloats.pop();
+      return;
+    }
     if (this.coopPendingFloats.length >= 24) return;
-    this.coopPendingFloats.push({ x: Math.round(x), y: Math.round(y), t, c, s, p: p || undefined });
+    this.coopPendingFloats.push(item);
   }
 
-  private queueCoopSfx(k: NetSfxKind, x?: number, y?: number, targetId?: string): void {
+  private queueCoopSfx(k: NetSfxKind, x?: number, y?: number, targetId?: string, force = false): void {
     if (this.coopRole !== 'host' || this.remotePlayers.length === 0) return;
-    if (this.coopPendingSfx.length >= 16) return;
     if (this.coopPendingSfx.some(ev => ev.k === k && ev.targetId === targetId)) return;
-    this.coopPendingSfx.push({ k, x, y, targetId });
+    const item = { k, x, y, targetId };
+    if (force) {
+      // 玩家自身关键音效插到队首，确保不被普通受击/技能音效挤掉
+      this.coopPendingSfx.unshift(item);
+      if (this.coopPendingSfx.length > 24) this.coopPendingSfx.pop();
+      return;
+    }
+    if (this.coopPendingSfx.length >= 16) return;
+    this.coopPendingSfx.push(item);
   }
 
   private getEffectiveAtkSpd(): number {
@@ -2014,21 +2041,23 @@ export class GameScene extends Phaser.Scene {
       rp.shield -= absorbed;
       dmg -= absorbed;
       if (absorbed > 0) {
-        this.queueCoopSfx('shield', rp.x, rp.y, rp.id);
-        this.queueCoopFloat(rp.x, rp.y - 36, `-${Math.round(absorbed)}护盾`, UI_THEME.accentCyanHex, 15);
+        this.queueCoopSfx('shield', rp.x, rp.y, rp.id, true);
+        this.queueCoopFloat(rp.x, rp.y - 36, `-${Math.round(absorbed)}护盾`, UI_THEME.accentCyanHex, 16, true, true);
       }
     }
     if (dmg > 0) {
       rp.hp = Math.max(0, rp.hp - dmg);
-      this.queueCoopSfx('hurt', rp.x, rp.y, rp.id);
-      this.queueCoopFloat(rp.x, rp.y - 52, `-${Math.round(dmg)}`, UI_THEME.accentRedHex, 18);
+      this.queueCoopSfx('hurt', rp.x, rp.y, rp.id, true);
+      this.queueCoopFloat(rp.x, rp.y - 52, `-${Math.round(dmg)}`, UI_THEME.accentRedHex, 19, true, true);
     }
     if (rp.hp <= 0) {
       rp.downed = true;
       rp.reviveProgress = 0;
-      const msg = `${rp.name} 倒地！`;
+      const msg = `${rp.name} 倒地！队友进圈救援`;
       this.spawnText(rp.x, rp.y - 40, msg, UI_THEME.accentCyanHex, 16);
-      this.queueCoopFloat(rp.x, rp.y - 40, msg, UI_THEME.accentCyanHex, 16, true);
+      this.queueCoopSfx('hurt', rp.x, rp.y, rp.id, true);
+      this.queueCoopSfx('boom', rp.x, rp.y, rp.id, true);
+      this.queueCoopFloat(rp.x, rp.y - 40, msg, UI_THEME.accentCyanHex, 17, true, true);
     }
   }
 
@@ -2524,9 +2553,11 @@ export class GameScene extends Phaser.Scene {
           } else {
             rp.hp = Math.min(rp.maxHp, rp.hp + pk.val);
           }
-          this.queueCoopSfx('pickup', pk.x, pk.y, rp.id);
+          this.queueCoopSfx('pickup', pk.x, pk.y, rp.id, true);
           if (pk.type === 'heal') {
-            this.queueCoopFloat(rp.x, rp.y - 32, `+${pk.val}生命`, UI_THEME.accentGreenHex, 15);
+            this.queueCoopFloat(rp.x, rp.y - 32, `+${pk.val}生命`, UI_THEME.accentGreenHex, 16, true, true);
+          } else {
+            this.queueCoopFloat(rp.x, rp.y - 26, `+${pk.val}齿轮`, UI_THEME.accentYellowHex, 14, true, true);
           }
           this.pickups.splice(i, 1);
         }
@@ -2572,7 +2603,10 @@ export class GameScene extends Phaser.Scene {
           rp.shield = Math.min(rp.maxShield, Math.round(rp.maxShield * 0.5));
           rp.hurtCd = 1.2;
           sound.pickup();
-          this.spawnText(rp.x, rp.y - 42, `${rp.name} 已拉起！`, UI_THEME.accentGreenHex, 17);
+          const reviveMsg = `${rp.name} 已拉起！`;
+          this.spawnText(rp.x, rp.y - 42, reviveMsg, UI_THEME.accentGreenHex, 17);
+          this.queueCoopSfx('pickup', rp.x, rp.y, rp.id, true);
+          this.queueCoopFloat(rp.x, rp.y - 42, reviveMsg, UI_THEME.accentGreenHex, 17, true, true);
         }
       } else {
         rp.reviveProgress = Math.max(0, rp.reviveProgress - dt * 0.35);
@@ -2604,10 +2638,11 @@ export class GameScene extends Phaser.Scene {
       return;
     }
 
-    // 4. 20Hz 状态快照广播给队友
+    // 4. 状态快照广播给队友（平时 20Hz，W8+ 高密度时自动降频到 15Hz 防止单通道拥塞）
     this.netSyncTimer -= dt;
     if (this.netSyncTimer <= 0) {
-      this.netSyncTimer = 0.05;
+      const heavyLoad = this.enemies.length >= 90 || (this.enemyBullets.length + this.weaponSys.bullets.length) >= 120;
+      this.netSyncTimer = heavyLoad ? 0.066 : 0.05;
       this.broadcastCoopSnapshot();
     }
   }
@@ -2628,37 +2663,42 @@ export class GameScene extends Phaser.Scene {
     const r2 = (n: number) => Math.round(n * 100) / 100;
     const bosses = this.enemies.filter(e => e.type === 'boss');
     const nonBosses = this.enemies.filter(e => e.type !== 'boss');
-    const packEnemy = (e: Enemy) => ({
-      id: e.netId,
-      t: e.type,
-      bt: e.type === 'boss' ? e.bossTier : undefined,
-      x: Math.round(e.x),
-      y: Math.round(e.y),
-      vx: Math.round(e.vx),
-      vy: Math.round(e.vy),
-      r: e.r,
-      hp: Math.ceil(e.hp),
-      maxHp: e.maxHp,
-      phase: e.type === 'boss' ? e.phase : undefined,
-      sh: e.type === 'boss' ? e.shielded : undefined,
-      pz: e.type === 'boss' ? e.paralyzeTimer > 0 : undefined,
-      as: e.auraShielded || undefined,
-      fl: e.flash > 0 ? r2(e.flash) : undefined,
-      sq: e.squash > 0.01 ? r2(e.squash) : undefined,
-      fm: e.type === 'bomber' && e.fuseState === 'arming'
-        ? r2(clamp(1 - e.fuseTimer / Math.max(0.05, e.fuseMax), 0, 1))
-        : undefined,
-      sw: e.spawnWarn > 0 ? r2(e.spawnWarn) : undefined,
-      name: e.type === 'boss' ? e.displayName : undefined
-    });
+    const packEnemy = (e: Enemy) => {
+      const vx = Math.round(e.vx);
+      const vy = Math.round(e.vy);
+      return {
+        id: e.netId,
+        t: e.type,
+        bt: e.type === 'boss' ? e.bossTier : undefined,
+        x: Math.round(e.x),
+        y: Math.round(e.y),
+        vx: vx !== 0 ? vx : undefined,
+        vy: vy !== 0 ? vy : undefined,
+        r: e.r,
+        hp: Math.ceil(e.hp),
+        maxHp: e.maxHp,
+        phase: e.type === 'boss' ? e.phase : undefined,
+        sh: e.type === 'boss' ? e.shielded : undefined,
+        pz: e.type === 'boss' ? e.paralyzeTimer > 0 : undefined,
+        as: e.auraShielded || undefined,
+        fl: e.flash > 0 ? r2(e.flash) : undefined,
+        sq: e.squash > 0.01 ? r2(e.squash) : undefined,
+        fm: e.type === 'bomber' && e.fuseState === 'arming'
+          ? r2(clamp(1 - e.fuseTimer / Math.max(0.05, e.fuseMax), 0, 1))
+          : undefined,
+        sw: e.spawnWarn > 0 ? r2(e.spawnWarn) : undefined,
+        name: e.type === 'boss' ? e.displayName : undefined
+      };
+    };
     const healPickups = this.pickups.filter(p => p.type === 'heal');
     const gearPickups = this.pickups.filter(p => p.type !== 'heal');
-    const baseEnemies = nonBosses.length + bosses.length > 180
+    const baseEnemies = nonBosses.length + bosses.length > 110
       ? [
           ...bosses,
           ...nonBosses
-            .sort((a, b) => Math.hypot(a.x - this.player.x, a.y - this.player.y) - Math.hypot(b.x - this.player.x, b.y - this.player.y))
-            .slice(0, Math.max(0, 180 - bosses.length))
+            .slice()
+            .sort((a, b) => ((a.x - this.player.x) ** 2 + (a.y - this.player.y) ** 2) - ((b.x - this.player.x) ** 2 + (b.y - this.player.y) ** 2))
+            .slice(0, Math.max(0, 110 - bosses.length))
         ]
       : this.enemies;
 
@@ -2754,7 +2794,7 @@ export class GameScene extends Phaser.Scene {
         }))
       ],
       enemies: baseEnemies.map(packEnemy),
-      eBullets: this.enemyBullets.slice(0, 140).map(b => ({
+      eBullets: this.enemyBullets.slice(0, 90).map(b => ({
         x: Math.round(b.x),
         y: Math.round(b.y),
         vx: Math.round(b.vx),
@@ -2764,9 +2804,9 @@ export class GameScene extends Phaser.Scene {
         sub: b.isSub || undefined
       })),
       pBullets: [
-        ...this.weaponSys.bullets.slice(0, 60),
-        ...this.remotePlayers.flatMap(rp => rp.weaponSys.bullets.slice(0, 40))
-      ].slice(0, 120).map(b => ({
+        ...this.weaponSys.bullets.slice(0, 40),
+        ...this.remotePlayers.flatMap(rp => rp.weaponSys.bullets.slice(0, 28))
+      ].slice(0, 80).map(b => ({
         x: Math.round(b.x),
         y: Math.round(b.y),
         vx: Math.round(b.vx),
@@ -2778,9 +2818,9 @@ export class GameScene extends Phaser.Scene {
         ov: b.isOverloaded || undefined
       })),
       pickups: [
-        ...this.pickups.filter(p => p.type === 'heal'),
-        ...this.pickups.filter(p => p.type !== 'heal')
-      ].slice(0, 100).map(p => ({
+        ...healPickups,
+        ...gearPickups
+      ].slice(0, 60).map(p => ({
         x: Math.round(p.x),
         y: Math.round(p.y),
         k: p.type
@@ -2878,22 +2918,24 @@ export class GameScene extends Phaser.Scene {
       return;
     }
     for (const rp of this.remotePlayers) {
+      // W8+ 防拥塞背压保护：如果发送缓冲区堆积超过 96KB，跳过本帧 playing 状态快照（商店/升级等关键状态不跳过）
+      if (hostMode === 'playing' && !coopNet.canSendStateTo(rp.id)) continue;
       const gx = rp.x;
       const gy = rp.y;
-      const guestEnemies = nonBosses.length + bosses.length > 180
+      const guestEnemies = nonBosses.length + bosses.length > 110
         ? [
             ...bosses,
             ...nonBosses
               .slice()
               .sort((a, b) => ((a.x - gx) ** 2 + (a.y - gy) ** 2) - ((b.x - gx) ** 2 + (b.y - gy) ** 2))
-              .slice(0, Math.max(0, 180 - bosses.length))
+              .slice(0, Math.max(0, 110 - bosses.length))
           ].map(packEnemy)
         : pkt.enemies;
-      const guestEBullets = this.enemyBullets.length > 140
+      const guestEBullets = this.enemyBullets.length > 90
         ? this.enemyBullets
             .slice()
             .sort((a, b) => ((a.x - gx) ** 2 + (a.y - gy) ** 2) - ((b.x - gx) ** 2 + (b.y - gy) ** 2))
-            .slice(0, 140)
+            .slice(0, 90)
             .map(b => ({
               x: Math.round(b.x),
               y: Math.round(b.y),
@@ -2904,7 +2946,7 @@ export class GameScene extends Phaser.Scene {
               sub: b.isSub || undefined
             }))
         : pkt.eBullets;
-      const guestPickups = this.pickups.length > 100
+      const guestPickups = this.pickups.length > 60
         ? [
             ...healPickups
               .slice()
@@ -2912,29 +2954,41 @@ export class GameScene extends Phaser.Scene {
             ...gearPickups
               .slice()
               .sort((a, b) => ((a.x - gx) ** 2 + (a.y - gy) ** 2) - ((b.x - gx) ** 2 + (b.y - gy) ** 2))
-          ].slice(0, 100).map(p => ({
+          ].slice(0, 60).map(p => ({
             x: Math.round(p.x),
             y: Math.round(p.y),
             k: p.type
           }))
         : pkt.pickups;
       const guestFloats = pendingFloats.length > 0
-        ? pendingFloats.filter(ft => Math.hypot(ft.x - gx, ft.y - gy) <= 720).slice(0, 16)
+        ? (() => {
+            const near = pendingFloats.filter(ft => (ft.x - gx) ** 2 + (ft.y - gy) ** 2 <= 720 * 720);
+            if (near.length <= 6) return near;
+            const out = near.filter(ft => ft.p);
+            for (const ft of near) {
+              if (out.length >= 6) break;
+              if (!ft.p) out.push(ft);
+            }
+            return out.slice(0, 6);
+          })()
         : undefined;
       const guestSfx = pendingSfx.length > 0
-        ? pendingSfx
-            .filter(ev => {
-              if (ev.targetId === rp.id) return true;
-              if (!ev.targetId) {
-                if (ev.x !== undefined && ev.y !== undefined) {
-                  return Math.hypot(ev.x - gx, ev.y - gy) <= 620;
+        ? (() => {
+            const own: typeof pendingSfx = [];
+            const other: typeof pendingSfx = [];
+            for (const ev of pendingSfx) {
+              if (ev.targetId === rp.id) {
+                own.push(ev);
+              } else if (!ev.targetId) {
+                if (ev.x === undefined || ev.y === undefined || (ev.x - gx) ** 2 + (ev.y - gy) ** 2 <= 620 * 620) {
+                  other.push(ev);
                 }
-                return true;
               }
-              return false;
-            })
-            .slice(0, 8)
-            .map(ev => ({ k: ev.k, x: ev.x !== undefined ? Math.round(ev.x) : undefined, y: ev.y !== undefined ? Math.round(ev.y) : undefined }))
+            }
+            return [...own, ...other]
+              .slice(0, 8)
+              .map(ev => ({ k: ev.k, x: ev.x !== undefined ? Math.round(ev.x) : undefined, y: ev.y !== undefined ? Math.round(ev.y) : undefined }));
+          })()
         : undefined;
       coopNet.sendTo(rp.id, {
         ...pkt,
@@ -6310,6 +6364,7 @@ export class GameScene extends Phaser.Scene {
         }
         if (gs.pickups) {
           for (const pk of gs.pickups) {
+            if (pk.x < vLeft - 40 || pk.x > vRight + 40 || pk.y < vTop - 40 || pk.y > vBottom + 40) continue;
             const pObj = pk.k === 'heal' ? this.guestPickupHeal : this.guestPickupGear;
             pObj.x = pk.x;
             pObj.y = pk.y;
@@ -6361,6 +6416,13 @@ export class GameScene extends Phaser.Scene {
             eObj.shielded = Boolean(e.sh);
             eObj.paralyzeTimer = e.pz ? 1 : 0;
           }
+          // 视口剔除：仍保留上面插值状态避免入屏瞬移，但屏外敌人跳过绘制与血条
+          if (!isBoss && !(e.t === 'bomber' && e.fm !== undefined && e.fm > 0)) {
+            const margin = e.t === 'shielder' ? PHASE1_CONFIG.shielder.auraRadius + 24 : 80;
+            if (eObj.x < vLeft - margin || eObj.x > vRight + margin || eObj.y < vTop - margin || eObj.y > vBottom + margin) {
+              continue;
+            }
+          }
           eObj.draw(g, this.animT);
           // 同步自爆电容怪引信预警圈
           if (e.t === 'bomber' && e.fm !== undefined && e.fm > 0) {
@@ -6388,6 +6450,7 @@ export class GameScene extends Phaser.Scene {
         }
         if (gs.rings) {
           for (const ring of gs.rings) {
+            if (ring.x < vLeft - ring.r - 12 || ring.x > vRight + ring.r + 12 || ring.y < vTop - ring.r - 12 || ring.y > vBottom + ring.r + 12) continue;
             g.lineStyle(ring.lw, ring.c, ring.a);
             g.strokeCircle(ring.x, ring.y, ring.r);
           }
@@ -6424,11 +6487,17 @@ export class GameScene extends Phaser.Scene {
               life: l.a * 0.16
             }))
           : [];
-        this.guestWeaponDrawSys.bullets = gs.pBullets
-          ? gs.pBullets.map(pb => ({
+        const guestBullets = this.guestWeaponDrawSys.bullets;
+        guestBullets.length = 0;
+        if (gs.pBullets) {
+          for (const pb of gs.pBullets) {
+            const bx = pb.x + (pb.vx ?? 0) * exDt;
+            const by = pb.y + (pb.vy ?? 0) * exDt;
+            if (bx < vLeft - 48 || bx > vRight + 48 || by < vTop - 48 || by > vBottom + 48) continue;
+            guestBullets.push({
               defId: (pb.k ?? 'repulsor') as WeaponId,
-              x: pb.x + (pb.vx ?? 0) * exDt,
-              y: pb.y + (pb.vy ?? 0) * exDt,
+              x: bx,
+              y: by,
               vx: pb.vx ?? 0,
               vy: pb.vy ?? 0,
               dmg: 0,
@@ -6440,15 +6509,17 @@ export class GameScene extends Phaser.Scene {
               homing: false,
               splash: 0,
               pierce: 0,
-              hitSet: new Set<object>(),
+              hitSet: this.emptyHitSet,
               isCluster: pb.cl,
               isOverloaded: pb.ov
-            }))
-          : [];
+            });
+          }
+        }
         this.guestWeaponDrawSys.drawBulletsAndFx(g);
         for (const eb of gs.eBullets) {
           const bx = eb.x + (eb.vx ?? 0) * exDt;
           const by = eb.y + (eb.vy ?? 0) * exDt;
+          if (bx < vLeft - 36 || bx > vRight + 36 || by < vTop - 36 || by > vBottom + 36) continue;
           this.drawEnemyBullet(g, bx, by, eb.r, eb.c, Boolean(eb.sub));
         }
         for (const p of gs.players) {

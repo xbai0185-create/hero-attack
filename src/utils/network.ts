@@ -905,6 +905,17 @@ class CoopNetworkManager {
     if (conn?.open) conn.send(msg);
   }
 
+  public canSendStateTo(guestId: string, maxBufferedBytes = 96 * 1024): boolean {
+    if (this.role !== 'host') return false;
+    const conn = this.guestConns.get(guestId);
+    if (!conn?.open) return false;
+    const dc = (conn as unknown as { dataChannel?: { bufferedAmount?: number } }).dataChannel;
+    if (dc && typeof dc.bufferedAmount === 'number') {
+      return dc.bufferedAmount <= maxBufferedBytes;
+    }
+    return true;
+  }
+
   public sendInput(mx: number, my: number): void {
     if (this.role !== 'guest' || !this.hostConn?.open) return;
     const pkt: RemoteInputPacket = { type: 'input', id: this.myId, mx, my };
