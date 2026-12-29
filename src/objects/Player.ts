@@ -9,7 +9,7 @@ import { clamp, FEEL_CONFIG, INITIAL_PLAYER_STATS } from '../utils/constants';
 export class Player {
   public x: number;
   public y: number;
-  public readonly r = 22;
+  public readonly r = 27.4;
   public stats: PlayerStats;
   public invuln = 0;
   public hurtFlash = 0;
@@ -102,37 +102,38 @@ export class Player {
   }
 
   public draw(g: Phaser.GameObjects.Graphics, animT: number): void {
-    const bounce = Math.abs(Math.sin(this.walkPhase)) * 4;
-    const fOff = Math.sin(this.walkPhase) * 4;
+    const k = this.r / 22;
+    const bounce = Math.abs(Math.sin(this.walkPhase)) * 4 * k;
+    const fOff = Math.sin(this.walkPhase) * 4 * k;
     const sq = this.squash;
     const rx = this.r * (1 + sq * 0.45);
     const ry = this.r * (1 - sq * 0.35);
     const cx = this.x;
     const cy = this.y - bounce;
-    const faceOff = this.facing * 2;
+    const faceOff = this.facing * 2 * k;
 
     // 能量护盾光圈
     if (this.stats.shield > 0) {
       const alpha = 0.28 + Math.sin(animT * 4) * 0.08;
       g.fillStyle(0x22d3ee, 0.07);
-      g.fillCircle(this.x, this.y, this.r + 11);
-      g.lineStyle(3, 0x22d3ee, alpha);
-      g.strokeCircle(this.x, this.y, this.r + 11);
+      g.fillCircle(this.x, this.y, this.r + 12);
+      g.lineStyle(3.2, 0x22d3ee, alpha);
+      g.strokeCircle(this.x, this.y, this.r + 12);
     }
 
     // 地面柔影
     g.fillStyle(0x2a3347, 0.14);
-    g.fillEllipse(this.x, this.y + this.r + 6, this.r * 1.75, 13);
+    g.fillEllipse(this.x, this.y + this.r + 6 * k, this.r * 1.75, 13 * k);
 
     // 战靴
     g.fillStyle(this.bootColor ?? 0xd93848, 1);
-    g.fillEllipse(cx - 8, cy + ry - 2 + fOff * 0.4, 14, 10);
-    g.fillEllipse(cx + 8, cy + ry - 2 - fOff * 0.4, 14, 10);
+    g.fillEllipse(cx - 8 * k, cy + ry - 2 * k + fOff * 0.4, 14 * k, 10 * k);
+    g.fillEllipse(cx + 8 * k, cy + ry - 2 * k - fOff * 0.4, 14 * k, 10 * k);
 
     // 圆润装甲身体
     const flash = this.hurtFlash > 0;
     g.fillStyle(flash ? 0xffffff : (this.bodyColor ?? 0xff4757), 1);
-    g.lineStyle(3, 0x2a3347, 1);
+    g.lineStyle(3.2, 0x2a3347, 1);
     g.fillRoundedRect(cx - rx, cy - ry, rx * 2, ry * 2.02, rx * 0.88);
     g.strokeRoundedRect(cx - rx, cy - ry, rx * 2, ry * 2.02, rx * 0.88);
 
@@ -140,29 +141,29 @@ export class Player {
 
     // 面甲
     g.fillStyle(this.visorColor ?? 0xffcb47, 1);
-    g.lineStyle(2, 0x334155, 0.85);
-    g.fillRoundedRect(cx - rx * 0.68 + faceOff * 0.4, cy - ry * 0.58, rx * 1.36, ry * 0.96, 11);
-    g.strokeRoundedRect(cx - rx * 0.68 + faceOff * 0.4, cy - ry * 0.58, rx * 1.36, ry * 0.96, 11);
+    g.lineStyle(2.2, 0x334155, 0.85);
+    g.fillRoundedRect(cx - rx * 0.68 + faceOff * 0.4, cy - ry * 0.58, rx * 1.36, ry * 0.96, 11 * k);
+    g.strokeRoundedRect(cx - rx * 0.68 + faceOff * 0.4, cy - ry * 0.58, rx * 1.36, ry * 0.96, 11 * k);
 
     // 深色护目镜与发光眼
     g.fillStyle(0x1e293b, 1);
-    g.fillRoundedRect(cx - rx * 0.55 + faceOff * 0.6, cy - ry * 0.25, rx * 1.1, ry * 0.42, 7);
-    const eyeH = this.invuln > 0.25 ? 4 : 6.5;
+    g.fillRoundedRect(cx - rx * 0.55 + faceOff * 0.6, cy - ry * 0.25, rx * 1.1, ry * 0.42, 7 * k);
+    const eyeH = (this.invuln > 0.25 ? 4 : 6.5) * k;
     g.fillStyle(0x67e8f9, 1);
-    g.fillEllipse(cx - 7 + faceOff, cy - ry * 0.04, 9, eyeH);
-    g.fillEllipse(cx + 7 + faceOff, cy - ry * 0.04, 9, eyeH);
+    g.fillEllipse(cx - 7 * k + faceOff, cy - ry * 0.04, 9 * k, eyeH);
+    g.fillEllipse(cx + 7 * k + faceOff, cy - ry * 0.04, 9 * k, eyeH);
     g.fillStyle(0xffffff, 1);
-    g.fillCircle(cx - 8.5 + faceOff, cy - ry * 0.09, 1.5);
-    g.fillCircle(cx + 5.5 + faceOff, cy - ry * 0.09, 1.5);
+    g.fillCircle(cx - 8.5 * k + faceOff, cy - ry * 0.09, 1.5 * k);
+    g.fillCircle(cx + 5.5 * k + faceOff, cy - ry * 0.09, 1.5 * k);
 
     // 胸口方舟反应堆
     g.fillStyle(0x0ea5e9, 1);
-    g.fillCircle(cx + faceOff * 0.3, cy + ry * 0.56, 6.5);
+    g.fillCircle(cx + faceOff * 0.3, cy + ry * 0.56, 6.5 * k);
     g.fillStyle(0xe0f7ff, 1);
-    g.fillCircle(cx + faceOff * 0.3, cy + ry * 0.56, 3.6);
+    g.fillCircle(cx + faceOff * 0.3, cy + ry * 0.56, 3.6 * k);
 
     // 头盔高光
     g.fillStyle(0xffffff, 0.42);
-    g.fillEllipse(cx - 8, cy - ry * 0.72, 13, 6);
+    g.fillEllipse(cx - 8 * k, cy - ry * 0.72, 13 * k, 6 * k);
   }
 }

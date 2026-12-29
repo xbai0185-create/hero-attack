@@ -26,9 +26,10 @@ export const ARENA_RECT = {
   h: 684
 } as const;
 
-/** 无限地图推荐作战区（以 0,0 为中心）与软边界参数 */
-export const WORLD_SAFE_HALF_W = 1800;
-export const WORLD_SAFE_HALF_H = 1200;
+/** 圆形作战区安全半径与毒圈参数（地图范围 +20%） */
+export const WORLD_SAFE_HALF_W = 2160;
+export const WORLD_SAFE_HALF_H = 1440;
+export const WORLD_POISON_RADIUS = 1800;
 export const WORLD_WARN_BAND = 260;
 export const MAX_ENEMIES_HARD_CAP = 320;
 export const MAX_ENEMIES_ENDLESS_CAP = 480;

@@ -276,9 +276,9 @@ export class WeaponSystem {
   public drawWeapons(g: Phaser.GameObjects.Graphics): void {
     const t = performance.now() * 0.001;
     for (const w of this.equipped) {
-      const kx = Math.cos(w.angle) * (-w.kick * 8);
-      const ky = Math.sin(w.angle) * (-w.kick * 8);
-      drawWeaponShape(g, w.defId, w.x + kx, w.y + ky, w.angle, 1, TIER_COLORS[w.tier], t, w.kick);
+      const kx = Math.cos(w.angle) * (-w.kick * 9.8);
+      const ky = Math.sin(w.angle) * (-w.kick * 9.8);
+      drawWeaponShape(g, w.defId, w.x + kx, w.y + ky, w.angle, 1.35, TIER_COLORS[w.tier], t, w.kick);
     }
   }
 

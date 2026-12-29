@@ -82,6 +82,7 @@ import {
   TIER_NAMES,
   UI_THEME,
   WEAPON_DEFS,
+  WORLD_POISON_RADIUS,
   WORLD_SAFE_HALF_H,
   WORLD_SAFE_HALF_W,
   WORLD_WARN_BAND
@@ -102,7 +103,16 @@ import {
   saveGameSettings,
   wrapCjkText
 } from '../utils/ui';
-import { coopNet, type CoopRole, type NetLevelUpPick, type NetMessage, type NetSfxKind, type NetSnapshotFloatText, type NetStatePacket } from '../utils/network';
+import {
+  BATTLE_EVENT_CONFIG,
+  BATTLE_EVENT_DEFS,
+  getBattleEventModifiers,
+  isBossWaveNumber,
+  pickNextEventId,
+  type ActiveBattleEvent,
+  type BattleEventId
+} from '../utils/events';
+import { coopNet, type CoopRole, type NetLevelUpPick, type NetMessage, type NetSfxKind, type NetSnapshotEvent, type NetSnapshotFloatText, type NetStatePacket } from '../utils/network';
 
 interface RemotePlayerState {
   id: string;
@@ -303,6 +313,17 @@ export class GameScene extends Phaser.Scene {
   private spawnTimer = 0.4;
   private beaconTimer = 3.5;
   private alarmSoundCd = 0;
+  private localPoisonTick = 0;
+  private remotePoisonTicks = new Map<string, number>();
+  // Phase 3: 随机战场事件状态
+  private activeBattleEvent: ActiveBattleEvent | null = null;
+  private battleEventDelayTimer = -1;
+  private battleEventCountRun = 0;
+  private lastBattleEventId: BattleEventId | null = null;
+  private lastBattleEventWave = -99;
+  private eventBannerBox: Phaser.GameObjects.Graphics | null = null;
+  private eventBannerTitle: Phaser.GameObjects.Text | null = null;
+  private eventBannerSub: Phaser.GameObjects.Text | null = null;
   private shake = 0;
   private hitStopTimer = 0;
   private hitStopCooldown = 0;
@@ -837,64 +858,129 @@ export class GameScene extends Phaser.Scene {
       this.sectorLabel.setVisible(false);
     }
 
-    // 绘制推荐作战区软边界虚线（世界坐标 [-W, W] x [-H, H]）
+    // 长方形安全区边界 + 圆形云团绿色毒圈（仅边缘 100px 内有轻微呼吸动画，外侧使用静态深绿实心铺底防止后期卡顿）
     const bx1 = -WORLD_SAFE_HALF_W - viewX;
     const by1 = -WORLD_SAFE_HALF_H - viewY;
     const bx2 = WORLD_SAFE_HALF_W - viewX;
     const by2 = WORLD_SAFE_HALF_H - viewY;
+    const mistDepth = 100;
 
-    // 推荐作战区外侧压暗警示 tint（按真实全屏视口铺满）
+    // 1. 外侧静态深绿毒墙（> 100px 区域直接实心填充，零圆团、零动画、零性能开销）
+    const ox1 = bx1 - mistDepth;
+    const oy1 = by1 - mistDepth;
+    const ox2 = bx2 + mistDepth;
+    const oy2 = by2 + mistDepth;
+    if (ox1 > vl) {
+      g.fillStyle(0x064e3b, 0.56);
+      g.fillRect(vl, vt, Math.min(ox1, vr) - vl, vh);
+    }
+    if (ox2 < vr) {
+      const sx = Math.max(vl, ox2);
+      g.fillStyle(0x064e3b, 0.56);
+      g.fillRect(sx, vt, vr - sx, vh);
+    }
+    if (oy1 > vt) {
+      const sx = Math.max(vl, ox1);
+      const ex = Math.min(vr, ox2);
+      if (ex > sx) {
+        g.fillStyle(0x064e3b, 0.56);
+        g.fillRect(sx, vt, ex - sx, Math.min(oy1, vb) - vt);
+      }
+    }
+    if (oy2 < vb) {
+      const sx = Math.max(vl, ox1);
+      const ex = Math.min(vr, ox2);
+      const sy = Math.max(vt, oy2);
+      if (ex > sx) {
+        g.fillStyle(0x064e3b, 0.56);
+        g.fillRect(sx, sy, ex - sx, vb - sy);
+      }
+    }
+
+    // 2. 0..100px 过渡层静态毒绿底带（无动画）
     if (bx1 > vl) {
-      g.fillStyle(0x3b120c, 0.38);
-      g.fillRect(vl, vt, Math.min(bx1, vr) - vl, vh);
+      const sx = Math.max(vl, ox1);
+      const ex = Math.min(vr, bx1);
+      if (ex > sx) {
+        g.fillStyle(0x15803d, 0.34);
+        g.fillRect(sx, vt, ex - sx, vh);
+      }
     }
     if (bx2 < vr) {
       const sx = Math.max(vl, bx2);
-      g.fillStyle(0x3b120c, 0.38);
-      g.fillRect(sx, vt, vr - sx, vh);
+      const ex = Math.min(vr, ox2);
+      if (ex > sx) {
+        g.fillStyle(0x15803d, 0.34);
+        g.fillRect(sx, vt, ex - sx, vh);
+      }
     }
     if (by1 > vt) {
       const sx = Math.max(vl, bx1);
       const ex = Math.min(vr, bx2);
-      if (ex > sx) {
-        g.fillStyle(0x3b120c, 0.38);
-        g.fillRect(sx, vt, ex - sx, Math.min(by1, vb) - vt);
+      const sy = Math.max(vt, oy1);
+      const ey = Math.min(vb, by1);
+      if (ex > sx && ey > sy) {
+        g.fillStyle(0x15803d, 0.34);
+        g.fillRect(sx, sy, ex - sx, ey - sy);
       }
     }
     if (by2 < vb) {
       const sx = Math.max(vl, bx1);
       const ex = Math.min(vr, bx2);
       const sy = Math.max(vt, by2);
-      if (ex > sx) {
-        g.fillStyle(0x3b120c, 0.38);
-        g.fillRect(sx, sy, ex - sx, vb - sy);
+      const ey = Math.min(vb, oy2);
+      if (ex > sx && ey > sy) {
+        g.fillStyle(0x15803d, 0.34);
+        g.fillRect(sx, sy, ex - sx, ey - sy);
       }
     }
 
-    const dash = 18;
-    const gap = 14;
-    const drawDashedH = (y: number) => {
-      if (y < vt - 4 || y > vb + 4) return;
-      const sx = Math.max(bx1, vl);
-      const ex = Math.min(bx2, vr);
-      for (let x = sx; x < ex; x += dash + gap) {
-        g.lineBetween(x, y, Math.min(ex, x + dash), y);
+    // 3. 沿四条长方形边界绘制视口裁剪后的圆形绿色云团（只画屏幕可见段，性能极低）
+    const cloudSpacing = 96;
+    const drawCloudH = (y: number, outDir: -1 | 1) => {
+      if (y < vt - 160 || y > vb + 160) return;
+      const startI = Math.floor((Math.max(vl - 120, bx1) - bx1) / cloudSpacing);
+      const endI = Math.ceil((Math.min(vr + 120, bx2) - bx1) / cloudSpacing);
+      for (let i = Math.max(0, startI); i <= endI; i++) {
+        const x = bx1 + i * cloudSpacing;
+        if (x > bx2 + 40) break;
+        const seed = i + (outDir > 0 ? 31 : 0);
+        const sway = Math.sin(this.animT * 1.4 + seed * 1.7) * 6;
+        // 外层静态毒绿圆云（靠近 100px 边缘，不做动画）
+        g.fillStyle(0x15803d, 0.44);
+        g.fillCircle(x, y + outDir * 56, 68 + (seed % 3) * 10);
+        // 内层淡绿薄雾圆云（轻微呼吸，清晰提示边界）
+        g.fillStyle(0x4ade80, 0.24);
+        g.fillCircle(x + cloudSpacing * 0.4, y + outDir * 22 + sway, 46 + ((seed + 1) % 3) * 8);
       }
     };
-    const drawDashedV = (x: number) => {
-      if (x < vl - 4 || x > vr + 4) return;
-      const sy = Math.max(by1, vt);
-      const ey = Math.min(by2, vb);
-      for (let y = sy; y < ey; y += dash + gap) {
-        g.lineBetween(x, y, x, Math.min(ey, y + dash));
+    const drawCloudV = (x: number, outDir: -1 | 1) => {
+      if (x < vl - 160 || x > vr + 160) return;
+      const startI = Math.floor((Math.max(vt - 120, by1) - by1) / cloudSpacing);
+      const endI = Math.ceil((Math.min(vb + 120, by2) - by1) / cloudSpacing);
+      for (let i = Math.max(0, startI); i <= endI; i++) {
+        const y = by1 + i * cloudSpacing;
+        if (y > by2 + 40) break;
+        const seed = i + (outDir > 0 ? 47 : 13);
+        const sway = Math.sin(this.animT * 1.4 + seed * 1.7) * 6;
+        g.fillStyle(0x15803d, 0.44);
+        g.fillCircle(x + outDir * 56, y, 68 + (seed % 3) * 10);
+        g.fillStyle(0x4ade80, 0.24);
+        g.fillCircle(x + outDir * 22 + sway, y + cloudSpacing * 0.4, 46 + ((seed + 1) % 3) * 8);
       }
     };
 
-    g.lineStyle(2, UI_THEME.accentOrange, 0.55);
-    drawDashedH(by1);
-    drawDashedH(by2);
-    drawDashedV(bx1);
-    drawDashedV(bx2);
+    drawCloudH(by1, -1);
+    drawCloudH(by2, 1);
+    drawCloudV(bx1, -1);
+    drawCloudV(bx2, 1);
+
+    // 柔和绿色边界描边，方便玩家精准判断安全区
+    g.lineStyle(3, 0x4ade80, 0.34);
+    if (by1 >= vt - 4 && by1 <= vb + 4) g.lineBetween(Math.max(bx1, vl), by1, Math.min(bx2, vr), by1);
+    if (by2 >= vt - 4 && by2 <= vb + 4) g.lineBetween(Math.max(bx1, vl), by2, Math.min(bx2, vr), by2);
+    if (bx1 >= vl - 4 && bx1 <= vr + 4) g.lineBetween(bx1, Math.max(by1, vt), bx1, Math.min(by2, vb));
+    if (bx2 >= vl - 4 && bx2 <= vr + 4) g.lineBetween(bx2, Math.max(by1, vt), bx2, Math.min(by2, vb));
   }
 
   private createHud(): void {
@@ -1127,6 +1213,9 @@ export class GameScene extends Phaser.Scene {
     this.beaconTimer = 3.5;
     this.eliteModuleDropsThisWave = 0;
     this.shopFromLevelUp = false;
+    this.localPoisonTick = 0;
+    this.remotePoisonTicks.clear();
+    this.clearBattleEvent();
     this.mode = 'playing';
 
     if (this.training) {
@@ -1135,6 +1224,7 @@ export class GameScene extends Phaser.Scene {
     } else {
       for (let i = 0; i < 2; i++) this.spawnBeacon();
       this.checkWaveEvents(w);
+      this.scheduleBattleEventForWave(w);
     }
   }
 
@@ -1144,7 +1234,9 @@ export class GameScene extends Phaser.Scene {
     if (!this.training && saveBestWave(w)) this.runBestRecord = true;
     this.waveTime = getWaveDuration(w);
     this.spawnBeacon();
+    this.clearBattleEvent();
     this.checkWaveEvents(w);
+    this.scheduleBattleEventForWave(w);
   }
 
   private checkWaveEvents(w: number): void {
@@ -1160,6 +1252,317 @@ export class GameScene extends Phaser.Scene {
     } else {
       this.showWaveBanner(this.endless ? `无尽 · 第 ${w} 波` : `第 ${w} 波`, UI_THEME.accentCyanHex);
     }
+  }
+
+  private clearBattleEvent(): void {
+    this.activeBattleEvent = null;
+    this.battleEventDelayTimer = -1;
+    if (this.eventBannerBox) this.eventBannerBox.setVisible(false);
+    if (this.eventBannerTitle) this.eventBannerTitle.setVisible(false);
+    if (this.eventBannerSub) this.eventBannerSub.setVisible(false);
+  }
+
+  private scheduleBattleEventForWave(w: number): void {
+    if (this.training || this.coopRole === 'guest') return;
+    if (w < BATTLE_EVENT_CONFIG.minWave || isBossWaveNumber(w)) return;
+    if (!this.endless && this.battleEventCountRun >= BATTLE_EVENT_CONFIG.maxEventsStandardRun) return;
+    if (w - this.lastBattleEventWave < BATTLE_EVENT_CONFIG.endlessWaveCooldown) return;
+    if (Math.random() > BATTLE_EVENT_CONFIG.triggerChance) return;
+    this.battleEventDelayTimer =
+      BATTLE_EVENT_CONFIG.triggerDelayMin +
+      Math.random() * (BATTLE_EVENT_CONFIG.triggerDelayMax - BATTLE_EVENT_CONFIG.triggerDelayMin);
+  }
+
+  private startBattleEvent(id: BattleEventId): void {
+    const def = BATTLE_EVENT_DEFS[id];
+    const zones: ActiveBattleEvent['zones'] = [];
+    if (id === 'supply_drop') {
+      const ang = Math.random() * Math.PI * 2;
+      const dist = 200 + Math.random() * 140;
+      const sx = clamp(this.player.x + Math.cos(ang) * dist, -WORLD_SAFE_HALF_W + 160, WORLD_SAFE_HALF_W - 160);
+      const sy = clamp(this.player.y + Math.sin(ang) * dist, -WORLD_SAFE_HALF_H + 160, WORLD_SAFE_HALF_H - 160);
+      zones.push({ x: sx, y: sy, r: BATTLE_EVENT_CONFIG.supplyRadius, kind: 'supply', active: false, progress: 0 });
+    } else if (id === 'reactor_meltdown') {
+      const baseAng = Math.random() * Math.PI * 2;
+      for (let i = 0; i < BATTLE_EVENT_CONFIG.reactorZoneCount; i++) {
+        const a = baseAng + (i * Math.PI * 2) / BATTLE_EVENT_CONFIG.reactorZoneCount;
+        const dist = 220 + Math.random() * 140;
+        const rx = clamp(this.player.x + Math.cos(a) * dist, -WORLD_SAFE_HALF_W + 160, WORLD_SAFE_HALF_W - 160);
+        const ry = clamp(this.player.y + Math.sin(a) * dist, -WORLD_SAFE_HALF_H + 160, WORLD_SAFE_HALF_H - 160);
+        zones.push({ x: rx, y: ry, r: BATTLE_EVENT_CONFIG.reactorZoneRadius, kind: 'reactor', active: false });
+      }
+    }
+
+    this.activeBattleEvent = {
+      id,
+      phase: 'warning',
+      timer: def.warningDuration,
+      maxTimer: def.warningDuration,
+      zones,
+      goalDone: 0,
+      goalTotal: id === 'elite_invasion' ? 3 : (id === 'supply_drop' ? 1 : 0),
+      completed: false,
+      tickTimer: 0.4
+    };
+    this.battleEventCountRun += 1;
+    this.lastBattleEventId = id;
+    this.lastBattleEventWave = this.wave;
+    sound.alarm(id === 'elite_invasion' || id === 'reactor_meltdown');
+    this.showWaveBanner(`⚠ 事件预警：${def.name}（${def.shortDesc}）`, def.accentHex);
+  }
+
+  private grantBattleEventReward(title: string, gearsBonus: number, grantModule: boolean): void {
+    this.gears += gearsBonus;
+    if (grantModule) {
+      const modId = getRandomModuleId(this.wave, this.player.stats.luck);
+      this.weaponSys.addModule(modId);
+      const txt = `${title} · +${gearsBonus}齿轮 & ${MODULE_DEFS[modId].name}`;
+      this.spawnText(this.player.x, this.player.y - 64, txt, UI_THEME.accentGreenHex, 17, true);
+      this.queueCoopFloat(this.player.x, this.player.y - 64, txt, UI_THEME.accentGreenHex, 17, true, true);
+    } else {
+      const txt = `${title} · +${gearsBonus}齿轮`;
+      this.spawnText(this.player.x, this.player.y - 64, txt, UI_THEME.accentYellowHex, 16, true);
+      this.queueCoopFloat(this.player.x, this.player.y - 64, txt, UI_THEME.accentYellowHex, 16, true, true);
+    }
+    sound.pickup();
+    this.queueCoopSfx('pickup', this.player.x, this.player.y, undefined, true);
+    for (const rp of this.remotePlayers) {
+      rp.gears += gearsBonus;
+      if (grantModule) {
+        rp.weaponSys.addModule(getRandomModuleId(this.wave, rp.stats.luck));
+      }
+      this.queueCoopSfx('pickup', rp.x, rp.y, rp.id, true);
+    }
+  }
+
+  private stepBattleEvent(dt: number): void {
+    if (this.training || this.coopRole === 'guest') return;
+    if (this.enemies.some(e => e.type === 'boss' && e.hp > 0)) {
+      if (this.activeBattleEvent) this.clearBattleEvent();
+      return;
+    }
+
+    if (!this.activeBattleEvent) {
+      if (this.battleEventDelayTimer > 0) {
+        this.battleEventDelayTimer -= dt;
+        if (this.battleEventDelayTimer <= 0) {
+          this.battleEventDelayTimer = -1;
+          const nextId = pickNextEventId(this.wave, this.lastBattleEventId);
+          if (nextId) this.startBattleEvent(nextId);
+        }
+      }
+      return;
+    }
+
+    const ev = this.activeBattleEvent;
+    const def = BATTLE_EVENT_DEFS[ev.id];
+    ev.timer -= dt;
+
+    if (ev.phase === 'warning') {
+      if (ev.timer <= 0) {
+        ev.phase = 'active';
+        ev.timer = def.duration;
+        ev.maxTimer = def.duration;
+        if (ev.id === 'supply_drop' || ev.id === 'reactor_meltdown') {
+          for (const z of ev.zones) z.active = true;
+        } else if (ev.id === 'elite_invasion') {
+          const tracked: number[] = [];
+          const kinds: EnemyKind[] = ['tank', 'shielder', 'bomber'];
+          for (const k of kinds) {
+            const before = this.enemies.length;
+            this.spawnEnemy(k, false, this.wave + 1, 0);
+            if (this.enemies.length > before) {
+              tracked.push(this.enemies[this.enemies.length - 1].netId);
+            }
+          }
+          ev.trackedEnemyIds = tracked;
+          ev.goalTotal = tracked.length;
+          ev.goalDone = 0;
+        }
+        this.showWaveBanner(`${def.name} · 开始！（${def.riskText}）`, def.accentHex);
+      }
+      return;
+    }
+
+    // Active 阶段逻辑
+    const aliveActors: Array<{ x: number; y: number; rp?: RemotePlayerState }> = [];
+    if (!this.localDowned) aliveActors.push({ x: this.player.x, y: this.player.y });
+    for (const rp of this.remotePlayers) {
+      if (!rp.downed) aliveActors.push({ x: rp.x, y: rp.y, rp });
+    }
+
+    if (ev.id === 'energy_storm') {
+      ev.tickTimer -= dt;
+      if (ev.tickTimer <= 0 && aliveActors.length > 0) {
+        ev.tickTimer = BATTLE_EVENT_CONFIG.stormStrikeInterval;
+        const target = aliveActors[Math.floor(Math.random() * aliveActors.length)];
+        const ang = Math.random() * Math.PI * 2;
+        const dist = Math.random() * 140;
+        ev.zones.push({
+          x: Math.round(target.x + Math.cos(ang) * dist),
+          y: Math.round(target.y + Math.sin(ang) * dist),
+          r: BATTLE_EVENT_CONFIG.stormStrikeRadius,
+          kind: 'storm',
+          active: false,
+          ttl: BATTLE_EVENT_CONFIG.stormStrikeWarn,
+          maxTtl: BATTLE_EVENT_CONFIG.stormStrikeWarn
+        });
+      }
+      for (let i = ev.zones.length - 1; i >= 0; i--) {
+        const z = ev.zones[i];
+        if (z.ttl !== undefined) {
+          z.ttl -= dt;
+          if (z.ttl <= 0) {
+            // 落雷判定
+            const dmg = Math.round(BATTLE_EVENT_CONFIG.stormStrikeBaseDmg + this.wave * 1.4);
+            sound.zap();
+            this.queueCoopSfx('zap', z.x, z.y);
+            this.killRings.push({ x: z.x, y: z.y, rStart: 12, rEnd: z.r, life: 0.28, maxLife: 0.28, lineW: 3, color: 0x38bdf8, alpha: 0.9 });
+            for (const actor of aliveActors) {
+              if (Math.hypot(actor.x - z.x, actor.y - z.y) <= z.r) {
+                if (actor.rp) this.damageRemotePlayer(actor.rp, dmg, 0.35);
+                else this.damagePlayer(dmg);
+              }
+            }
+            ev.zones.splice(i, 1);
+          }
+        }
+      }
+    } else if (ev.id === 'supply_drop') {
+      const z = ev.zones[0];
+      if (z && z.active && !ev.completed) {
+        const occupied = aliveActors.some(a => Math.hypot(a.x - z.x, a.y - z.y) <= z.r);
+        if (occupied) {
+          z.progress = clamp((z.progress ?? 0) + dt / BATTLE_EVENT_CONFIG.supplyCaptureSec, 0, 1);
+          if (z.progress >= 1) {
+            ev.completed = true;
+            ev.goalDone = 1;
+            const gearsBonus = 18 + this.wave * 3;
+            this.grantBattleEventReward('机械补给完成', gearsBonus, true);
+            this.pickups.push(new Pickup('heal', z.x, z.y, 18 + this.wave * 2, 0));
+            this.clearBattleEvent();
+            return;
+          }
+        } else {
+          z.progress = Math.max(0, (z.progress ?? 0) - dt * 0.2);
+        }
+      }
+    } else if (ev.id === 'elite_invasion') {
+      const tracked = ev.trackedEnemyIds ?? [];
+      if (tracked.length > 0) {
+        const aliveSet = new Set(this.enemies.map(e => e.netId));
+        let aliveCount = 0;
+        for (const id of tracked) {
+          if (aliveSet.has(id)) aliveCount += 1;
+        }
+        ev.goalDone = ev.goalTotal - aliveCount;
+        if (aliveCount === 0 && !ev.completed) {
+          ev.completed = true;
+          this.grantBattleEventReward('精英入侵击破', 24 + this.wave * 4, true);
+          this.clearBattleEvent();
+          return;
+        }
+      }
+    } else if (ev.id === 'reactor_meltdown') {
+      ev.tickTimer -= dt;
+      if (ev.tickTimer <= 0) {
+        ev.tickTimer = BATTLE_EVENT_CONFIG.reactorTickSec;
+        const dmg = Math.round(BATTLE_EVENT_CONFIG.reactorBaseDmg + this.wave * 1.1);
+        for (const actor of aliveActors) {
+          const hit = ev.zones.some(z => z.active && Math.hypot(actor.x - z.x, actor.y - z.y) <= z.r);
+          if (hit) {
+            if (actor.rp) this.damageRemotePlayer(actor.rp, dmg, 0.3);
+            else this.damagePlayer(dmg);
+          }
+        }
+      }
+    }
+
+    if (ev.timer <= 0) {
+      if (ev.id === 'reactor_meltdown' && !ev.completed) {
+        this.grantBattleEventReward('反应堆稳定', 14 + this.wave * 2, false);
+      } else {
+        this.showWaveBanner(`${def.name} · 已结束`, UI_THEME.textMuted);
+      }
+      this.clearBattleEvent();
+    }
+  }
+
+  private drawBattleEventZones(g: Phaser.GameObjects.Graphics, zones: Array<{ x: number; y: number; r: number; kind: 'storm' | 'supply' | 'reactor'; active: boolean; progress?: number; ttl?: number; maxTtl?: number }>): void {
+    const pulse = 0.65 + 0.35 * Math.sin(this.animT * 8);
+    for (const z of zones) {
+      if (z.kind === 'storm') {
+        const p = z.maxTtl && z.ttl !== undefined ? clamp(1 - z.ttl / z.maxTtl, 0, 1) : 0;
+        g.fillStyle(0x38bdf8, 0.08 + p * 0.18);
+        g.fillCircle(z.x, z.y, z.r);
+        g.lineStyle(2.5, 0x38bdf8, 0.75 + p * 0.25);
+        g.strokeCircle(z.x, z.y, z.r);
+        g.lineStyle(2, 0xe0f2fe, 0.9);
+        g.strokeCircle(z.x, z.y, Math.max(4, z.r * (1 - p)));
+      } else if (z.kind === 'supply') {
+        const prog = clamp(z.progress ?? 0, 0, 1);
+        g.fillStyle(0x4ade80, z.active ? 0.12 + prog * 0.12 : 0.06);
+        g.fillCircle(z.x, z.y, z.r);
+        g.lineStyle(3, 0x4ade80, z.active ? 0.85 : 0.45 * pulse);
+        g.strokeCircle(z.x, z.y, z.r);
+        if (prog > 0.01) {
+          g.lineStyle(5, 0xbbf7d0, 0.95);
+          g.beginPath();
+          g.arc(z.x, z.y, z.r - 6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * prog, false);
+          g.strokePath();
+        }
+      } else {
+        g.fillStyle(0xf87171, z.active ? 0.16 + 0.08 * pulse : 0.06);
+        g.fillCircle(z.x, z.y, z.r);
+        g.lineStyle(z.active ? 3 : 2, 0xf87171, z.active ? 0.9 : 0.55 * pulse);
+        g.strokeCircle(z.x, z.y, z.r);
+      }
+    }
+  }
+
+  private updateBattleEventBanner(): void {
+    const netEv = this.coopRole === 'guest' ? this.guestState?.event : undefined;
+    const ev = this.coopRole === 'guest'
+      ? (netEv ? { id: netEv.id, phase: netEv.ph, timer: netEv.t, goalDone: netEv.gd, goalTotal: netEv.gt } : null)
+      : this.activeBattleEvent;
+
+    if (!ev || this.mode !== 'playing') {
+      if (this.eventBannerBox) this.eventBannerBox.setVisible(false);
+      if (this.eventBannerTitle) this.eventBannerTitle.setVisible(false);
+      if (this.eventBannerSub) this.eventBannerSub.setVisible(false);
+      return;
+    }
+
+    if (!this.eventBannerBox) {
+      this.eventBannerBox = this.add.graphics().setDepth(30);
+      this.eventBannerTitle = this.add.text(GAME_WIDTH / 2, 74, '', {
+        fontFamily: UI_THEME.font,
+        fontSize: '14px',
+        fontStyle: 'bold',
+        color: UI_THEME.textPrimary,
+        stroke: '#000000',
+        strokeThickness: 3
+      }).setOrigin(0.5).setDepth(31);
+      this.eventBannerSub = this.add.text(GAME_WIDTH / 2, 92, '', {
+        fontFamily: UI_THEME.font,
+        fontSize: '11px',
+        color: UI_THEME.textMuted
+      }).setOrigin(0.5).setDepth(31);
+    }
+
+    const def = BATTLE_EVENT_DEFS[ev.id];
+    const sec = Math.max(0, Math.ceil(ev.timer));
+    const phaseLabel = ev.phase === 'warning' ? '预警' : '进行中';
+    const progressSuffix = ev.goalTotal > 0 ? ` · ${ev.goalDone}/${ev.goalTotal}` : '';
+    const box = this.eventBannerBox;
+    box.clear();
+    box.fillStyle(0x0b1220, 0.82);
+    box.fillRoundedRect(GAME_WIDTH / 2 - 148, 60, 296, 42, 8);
+    box.lineStyle(1.5, def.accentColor, 0.9);
+    box.strokeRoundedRect(GAME_WIDTH / 2 - 148, 60, 296, 42, 8);
+    box.setVisible(true);
+    this.eventBannerTitle?.setText(`${def.name} · ${phaseLabel} ${sec}s${progressSuffix}`).setColor(def.accentHex).setVisible(true);
+    this.eventBannerSub?.setText(`${def.shortDesc} | ${def.riskText}`).setVisible(true);
   }
 
   private showWaveBanner(txt: string, colorHex: string = UI_THEME.accentOrangeHex): void {
@@ -1210,14 +1613,15 @@ export class GameScene extends Phaser.Scene {
     }
     const a = Math.random() * Math.PI * 2;
     const dist = 220 + Math.random() * 260;
-    const x = anchorX + Math.cos(a) * dist;
-    const y = anchorY + Math.sin(a) * dist;
+    const margin = 80;
+    const x = clamp(anchorX + Math.cos(a) * dist, -WORLD_SAFE_HALF_W + margin, WORLD_SAFE_HALF_W - margin);
+    const y = clamp(anchorY + Math.sin(a) * dist, -WORLD_SAFE_HALF_H + margin, WORLD_SAFE_HALF_H - margin);
     this.beacons.push(new EnergyBeacon(x, y));
   }
 
   private spawnEnemy(
     forcedKind?: EnemyKind,
-    preferOutside = false,
+    _preferOutside = false,
     waveOverride?: number,
     outDist = 0,
     anchorOverride?: { x: number; y: number }
@@ -1240,32 +1644,12 @@ export class GameScene extends Phaser.Scene {
       }
     }
 
-    if (preferOutside && Math.random() < 0.85) {
-      // 偏向在边界外侧（玩家所在方位的外面）密集生成，把玩家逼回防线内
-      const outwardAngle = Math.atan2(anchorY, anchorX);
-      const a = outwardAngle + (Math.random() - 0.5) * Math.PI * 0.9;
-      const dist = 420 + Math.random() * 260;
-      x = anchorX + Math.cos(a) * dist;
-      y = anchorY + Math.sin(a) * dist;
-      // 确保落在安全区边界外
-      const insideX = Math.abs(x) < WORLD_SAFE_HALF_W;
-      const insideY = Math.abs(y) < WORLD_SAFE_HALF_H;
-      if (insideX && insideY) {
-        const dx = WORLD_SAFE_HALF_W - Math.abs(x);
-        const dy = WORLD_SAFE_HALF_H - Math.abs(y);
-        if (dx < dy) {
-          x = (x >= 0 ? 1 : -1) * (WORLD_SAFE_HALF_W + 40 + Math.random() * 140);
-        } else {
-          y = (y >= 0 ? 1 : -1) * (WORLD_SAFE_HALF_H + 40 + Math.random() * 140);
-        }
-      }
-    } else {
-      // 常规模式：围绕选中的存活玩家屏幕外围随机一圈刷出
-      const a = Math.random() * Math.PI * 2;
-      const dist = 700 + Math.random() * 140;
-      x = anchorX + Math.cos(a) * dist;
-      y = anchorY + Math.sin(a) * dist;
-    }
+    // 所有怪物严格生成在安全区内部（毒圈内绝不生成任何怪物）
+    const margin = 56;
+    const a = Math.random() * Math.PI * 2;
+    const dist = 700 + Math.random() * 140;
+    x = clamp(anchorX + Math.cos(a) * dist, -WORLD_SAFE_HALF_W + margin, WORLD_SAFE_HALF_W - margin);
+    y = clamp(anchorY + Math.sin(a) * dist, -WORLD_SAFE_HALF_H + margin, WORLD_SAFE_HALF_H - margin);
 
     const enemyWave = waveOverride ?? this.wave;
     let kind: EnemyKind = forcedKind ?? 'chaser';
@@ -1282,7 +1666,6 @@ export class GameScene extends Phaser.Scene {
     const outHpMult = outDist > 0 ? Math.min(5.0, 1.3 + outDist / 240) : 1;
     const outDmgMult = outDist > 0 ? Math.min(2.6, 1.25 + outDist / 460) : 1;
     const outSpeedMult = outDist > 0 ? Math.min(1.45, 1.1 + outDist / 1100) : 1;
-    // 越界惩罚怪不掉落齿轮与经验，防止玩家卡边界外刷资源连锁合成高阶金武
     const rewardMult = outDist > 0 ? 0 : 1;
 
     this.enemies.push(new Enemy(kind, x, y, enemyWave, this.devConfig.enemyHpMult, {
@@ -1295,8 +1678,9 @@ export class GameScene extends Phaser.Scene {
   }
 
   private spawnBoss(w: number, tier: BossTier): void {
-    const x = this.player.x;
-    const y = this.player.y - 310;
+    const margin = 120;
+    const x = clamp(this.player.x, -WORLD_SAFE_HALF_W + margin, WORLD_SAFE_HALF_W - margin);
+    const y = clamp(this.player.y - 310, -WORLD_SAFE_HALF_H + margin, WORLD_SAFE_HALF_H - margin);
     // 多人模式下每多 1 名玩家，Boss 血量 +60%
     const coopHpScale = 1 + (this.coopPlayerCount - 1) * 0.6;
     const boss = new Enemy('boss', x, y, w, this.devConfig.bossHpMult * coopHpScale, { diff: this.difficulty, bossTier: tier });
@@ -1371,7 +1755,8 @@ export class GameScene extends Phaser.Scene {
   private getEffectiveAtkSpd(): number {
     const tags = this.weaponSys.getTagCounts();
     const techBonus = tags['科技'] >= 2 ? (tags['科技'] - 1) * 6 : 0;
-    return this.player.stats.atkSpd + techBonus;
+    const evBonus = getBattleEventModifiers(this.activeBattleEvent).atkSpdBonus;
+    return this.player.stats.atkSpd + techBonus + evBonus;
   }
 
   private getEffectiveArmor(): number {
@@ -1790,15 +2175,21 @@ export class GameScene extends Phaser.Scene {
       }
 
       // 边界外惩罚怪（gears=0 且 xp=0）不生成掉落物，防止边界外刷齿轮与经验合成金武
+      // 所有掉落补给均钳制在安全区内，确保毒圈内保持空无一物
       if (e.gears > 0 || e.xp > 0) {
+        const dropMargin = 24;
         const dropCount = isBoss ? 12 : Math.max(1, Math.min(4, e.gears));
         const each = Math.max(1, Math.round(e.gears / dropCount));
         for (let i = 0; i < dropCount; i++) {
           const a = Math.random() * Math.PI * 2;
-          this.pickups.push(new Pickup('gear', e.x + Math.cos(a) * 14, e.y + Math.sin(a) * 14, each, i === 0 ? e.xp : 0));
+          const dx = clamp(e.x + Math.cos(a) * 14, -WORLD_SAFE_HALF_W + dropMargin, WORLD_SAFE_HALF_W - dropMargin);
+          const dy = clamp(e.y + Math.sin(a) * 14, -WORLD_SAFE_HALF_H + dropMargin, WORLD_SAFE_HALF_H - dropMargin);
+          this.pickups.push(new Pickup('gear', dx, dy, each, i === 0 ? e.xp : 0));
         }
-        if (Math.random() < 0.05 + this.player.stats.luck * 0.0025) {
-          this.pickups.push(new Pickup('heal', e.x, e.y, 10, 0));
+        if (Math.random() < 0.085 + this.player.stats.luck * 0.003) {
+          const hx = clamp(e.x, -WORLD_SAFE_HALF_W + dropMargin, WORLD_SAFE_HALF_W - dropMargin);
+          const hy = clamp(e.y, -WORLD_SAFE_HALF_H + dropMargin, WORLD_SAFE_HALF_H - dropMargin);
+          this.pickups.push(new Pickup('heal', hx, hy, 10, 0));
         }
       }
     }
@@ -2540,7 +2931,8 @@ export class GameScene extends Phaser.Scene {
         }
         if (d <= 32) {
           if (pk.type === 'gear') {
-            rp.gears += pk.val;
+            const gearGain = Math.max(1, Math.round(pk.val * getBattleEventModifiers(this.activeBattleEvent).gearDropMult));
+            rp.gears += gearGain;
             if (pk.xp > 0) {
               rp.xp += pk.xp;
               while (rp.xp >= rp.nextXp) {
@@ -2906,7 +3298,27 @@ export class GameScene extends Phaser.Scene {
         y: Math.round(emp.y),
         r: Math.round(emp.r),
         maxR: emp.maxR
-      }))
+      })),
+      event: this.activeBattleEvent
+        ? ({
+            id: this.activeBattleEvent.id,
+            ph: this.activeBattleEvent.phase,
+            t: Math.round(Math.max(0, this.activeBattleEvent.timer) * 10) / 10,
+            mt: Math.round(this.activeBattleEvent.maxTimer * 10) / 10,
+            gd: this.activeBattleEvent.goalDone,
+            gt: this.activeBattleEvent.goalTotal,
+            z: this.activeBattleEvent.zones.map(z => ({
+              x: Math.round(z.x),
+              y: Math.round(z.y),
+              r: Math.round(z.r),
+              k: z.kind,
+              a: z.active,
+              p: z.progress !== undefined ? r2(z.progress) : undefined,
+              ttl: z.ttl !== undefined ? r2(Math.max(0, z.ttl)) : undefined,
+              mt: z.maxTtl !== undefined ? r2(z.maxTtl) : undefined
+            }))
+          } satisfies NetSnapshotEvent)
+        : undefined
     };
     const pendingFloats = this.coopPendingFloats;
     const pendingSfx = this.coopPendingSfx;
@@ -3048,42 +3460,63 @@ export class GameScene extends Phaser.Scene {
     this.camX += (targetCamX - this.camX) * camLerp;
     this.camY += (targetCamY - this.camY) * camLerp;
 
-    // 软边界刷怪曲线：安全区内成群割草，靠近边界加速，越界指数级暴增（联机下检测所有存活玩家）
-    const localOutDist = Math.max(
-      0,
-      Math.abs(this.player.x) - WORLD_SAFE_HALF_W,
-      Math.abs(this.player.y) - WORLD_SAFE_HALF_H
-    );
-    const localNearDist = Math.max(
-      0,
-      Math.abs(this.player.x) - (WORLD_SAFE_HALF_W - WORLD_WARN_BAND),
-      Math.abs(this.player.y) - (WORLD_SAFE_HALF_H - WORLD_WARN_BAND)
-    );
-    let outDist = !this.localDowned ? localOutDist : 0;
-    let nearDist = !this.localDowned ? localNearDist : 0;
-    const outPlayers: Array<{ x: number; y: number; outDist: number }> = [];
-    const nearPlayers: Array<{ x: number; y: number; outDist: number }> = [];
-    if (!this.localDowned) {
-      if (localOutDist > 0) outPlayers.push({ x: this.player.x, y: this.player.y, outDist: localOutDist });
-      else if (localNearDist > 0) nearPlayers.push({ x: this.player.x, y: this.player.y, outDist: 0 });
-    }
-    if (this.coopRole === 'host' && this.remotePlayers.length > 0) {
-      for (const rp of this.remotePlayers) {
-        if (rp.downed) continue;
-        const rOut = Math.max(
-          0,
-          Math.abs(rp.x) - WORLD_SAFE_HALF_W,
-          Math.abs(rp.y) - WORLD_SAFE_HALF_H
-        );
-        const rNear = Math.max(
-          0,
-          Math.abs(rp.x) - (WORLD_SAFE_HALF_W - WORLD_WARN_BAND),
-          Math.abs(rp.y) - (WORLD_SAFE_HALF_H - WORLD_WARN_BAND)
-        );
-        if (rOut > outDist) outDist = rOut;
-        if (rNear > nearDist) nearDist = rNear;
-        if (rOut > 0) outPlayers.push({ x: rp.x, y: rp.y, outDist: rOut });
-        else if (rNear > 0) nearPlayers.push({ x: rp.x, y: rp.y, outDist: 0 });
+    // 长方形边界毒圈判定：不再在边界外额外加速刷怪；越出毒圈后按最大生命值每 0.5 秒真实扣血 10%，确保任何玩家在 5 秒内必死
+    const POISON_TICK_SEC = 0.5;
+    if (!this.training) {
+      const localInPoison = Math.abs(this.player.x) > WORLD_SAFE_HALF_W || Math.abs(this.player.y) > WORLD_SAFE_HALF_H;
+      if (!this.localDowned && localInPoison) {
+        this.localPoisonTick += dt;
+        if (this.localPoisonTick >= POISON_TICK_SEC) {
+          this.localPoisonTick -= POISON_TICK_SEC;
+          const pDmg = Math.max(1, Math.ceil(this.player.stats.maxHp * 0.1));
+          this.player.stats.hp = Math.max(0, this.player.stats.hp - pDmg);
+          this.player.hurtFlash = 0.16;
+          this.addShake(this.shakeConfig.hurt * 0.65);
+          sound.hurt();
+          this.spawnText(this.player.x, this.player.y - 44, `-${pDmg}`, '#4ade80', 18, true);
+          if (this.player.stats.hp <= 0) {
+            if (this.coopRole === 'host' && this.remotePlayers.length > 0) {
+              this.localDowned = true;
+              this.localReviveProgress = 0;
+              this.spawnText(this.player.x, this.player.y - 44, '倒地！队友进圈拉人', UI_THEME.accentCyanHex, 18);
+            } else {
+              this.goGameOver(false);
+              return;
+            }
+          }
+        }
+      } else {
+        this.localPoisonTick = 0;
+      }
+
+      if (this.coopRole === 'host' && this.remotePlayers.length > 0) {
+        for (const rp of this.remotePlayers) {
+          const rpInPoison = Math.abs(rp.x) > WORLD_SAFE_HALF_W || Math.abs(rp.y) > WORLD_SAFE_HALF_H;
+          if (!rp.downed && rpInPoison) {
+            const nextT = (this.remotePoisonTicks.get(rp.id) ?? 0) + dt;
+            if (nextT >= POISON_TICK_SEC) {
+              this.remotePoisonTicks.set(rp.id, nextT - POISON_TICK_SEC);
+              const rDmg = Math.max(1, Math.ceil(rp.maxHp * 0.1));
+              rp.hp = Math.max(0, rp.hp - rDmg);
+              rp.hurtFlash = 0.16;
+              this.queueCoopSfx('hurt', rp.x, rp.y, rp.id, true);
+              this.queueCoopFloat(rp.x, rp.y - 44, `-${rDmg}`, '#4ade80', 18, true, true);
+              if (rp.hp <= 0) {
+                rp.downed = true;
+                rp.reviveProgress = 0;
+                const msg = `${rp.name} 倒地！队友进圈救援`;
+                this.spawnText(rp.x, rp.y - 40, msg, UI_THEME.accentCyanHex, 16);
+                this.queueCoopSfx('hurt', rp.x, rp.y, rp.id, true);
+                this.queueCoopSfx('boom', rp.x, rp.y, rp.id, true);
+                this.queueCoopFloat(rp.x, rp.y - 40, msg, UI_THEME.accentCyanHex, 17, true, true);
+              }
+            } else {
+              this.remotePoisonTicks.set(rp.id, nextT);
+            }
+          } else {
+            this.remotePoisonTicks.set(rp.id, 0);
+          }
+        }
       }
     }
 
@@ -3091,42 +3524,20 @@ export class GameScene extends Phaser.Scene {
     const waveCfg = getWaveSpawnConfig(this.wave);
     const hardCap = getHardEnemyCap(this.wave);
     const baseCap = Math.min(hardCap, this.wave <= 20 ? waveCfg.maxEnemies : hardCap);
-    let maxEnemies = bossAliveBeforeSpawn ? Math.max(16, Math.round(baseCap * 0.25)) : baseCap;
+    const maxEnemies = bossAliveBeforeSpawn ? Math.max(16, Math.round(baseCap * 0.25)) : baseCap;
     let interval = Math.max(0.08, waveCfg.interval / this.difficulty.spawnMult) * (bossAliveBeforeSpawn ? 3.0 : 1);
-    let packSize = bossAliveBeforeSpawn ? Math.max(1, Math.round(waveCfg.packSize * 0.4)) : waveCfg.packSize;
-    const isNearOrOut = nearDist > 0 || outDist > 0;
-    const spawnWaveLevel = isNearOrOut ? this.wave + 2 : this.wave;
-
-    // 边界警报轻柔音效（按本地玩家自身位置提示，避免队友越界误响）
-    this.alarmSoundCd = Math.max(0, this.alarmSoundCd - dt);
-    if (localOutDist > 0 && this.alarmSoundCd <= 0) {
-      sound.alarm(true);
-      this.alarmSoundCd = 0.95;
-    } else if (localNearDist > 0 && this.alarmSoundCd <= 0) {
-      sound.alarm(false);
-      this.alarmSoundCd = 1.7;
-    }
-
-    // 仅在任意存活玩家踏出边界（outDist > 0）后才指数级加速刷怪，越远越快直至上限；边界内不加速
-    if (outDist > 0) {
-      const expFactor = Math.min(18, Math.pow(1.012, outDist));
-      maxEnemies = Math.min(hardCap, Math.round(baseCap + (hardCap - baseCap) * Math.min(1, (expFactor - 1) / 5)));
-      interval = Math.max(0.045, interval / (1.8 * expFactor));
-      packSize = Math.min(28, Math.round(packSize * (1 + expFactor * 0.35)));
-    }
+    const packSize = bossAliveBeforeSpawn ? Math.max(1, Math.round(waveCfg.packSize * 0.4)) : waveCfg.packSize;
 
     if (!this.training) {
+      const evMods = getBattleEventModifiers(this.activeBattleEvent);
+      if (evMods.spawnRateMult > 1) {
+        interval = Math.max(0.06, interval / evMods.spawnRateMult);
+      }
       this.spawnTimer -= dt;
       if (this.spawnTimer <= 0 && this.enemies.length < maxEnemies) {
         const spawnN = Math.min(packSize, maxEnemies - this.enemies.length);
-        const penaltyPool = outPlayers.length > 0 ? outPlayers : nearPlayers;
         for (let i = 0; i < spawnN; i++) {
-          if (penaltyPool.length > 0) {
-            const target = penaltyPool[Math.floor(Math.random() * penaltyPool.length)];
-            this.spawnEnemy(undefined, true, spawnWaveLevel, target.outDist, target);
-          } else {
-            this.spawnEnemy(undefined, false, spawnWaveLevel, 0);
-          }
+          this.spawnEnemy(undefined, false, this.wave, 0);
         }
         this.spawnTimer = interval;
       }
@@ -3135,6 +3546,7 @@ export class GameScene extends Phaser.Scene {
         this.spawnBeacon();
         this.beaconTimer = 7.5;
       }
+      this.stepBattleEvent(dt);
     }
 
     if (!this.localDowned) {
@@ -3410,7 +3822,8 @@ export class GameScene extends Phaser.Scene {
         p.life = 0;
         sound.pickup();
         if (p.type === 'gear') {
-          this.gears += p.val;
+          const gearGain = Math.max(1, Math.round(p.val * getBattleEventModifiers(this.activeBattleEvent).gearDropMult));
+          this.gears += gearGain;
           if (p.xp > 0) this.gainXp(p.xp);
         } else {
           this.player.stats.hp = Math.min(this.player.stats.maxHp, this.player.stats.hp + p.val);
@@ -3492,7 +3905,7 @@ export class GameScene extends Phaser.Scene {
     ws.equipped.forEach((w, i) => {
       const def = WEAPON_DEFS[w.defId];
       const orbitA = (Math.PI * 2 / Math.max(1, ws.equipped.length)) * i + this.animT * (def.drone ? 1.35 : 0.65);
-      const orbitR = def.drone ? 78 + Math.sin(this.animT * 2.6 + i) * 12 : def.reactiveShield ? 38 : 44;
+      const orbitR = def.drone ? 94 + Math.sin(this.animT * 2.6 + i) * 14 : def.reactiveShield ? 47 : 55;
       w.x = actor.x + Math.cos(orbitA) * orbitR;
       w.y = actor.y + Math.sin(orbitA) * orbitR;
       if (w.kick > 0) {
@@ -6589,6 +7002,17 @@ export class GameScene extends Phaser.Scene {
       this.weaponSys.drawBulletsAndFx(g);
     }
 
+    // Phase 3: 绘制随机战场事件区域（房主与客机一致）并更新事件状态横幅
+    if (this.coopRole === 'guest') {
+      const gz = this.guestState?.event?.z;
+      if (gz && gz.length > 0) {
+        this.drawBattleEventZones(g, gz.map(z => ({ x: z.x, y: z.y, r: z.r, kind: z.k, active: z.a, progress: z.p, ttl: z.ttl, maxTtl: z.mt })));
+      }
+    } else if (this.activeBattleEvent && this.activeBattleEvent.zones.length > 0) {
+      this.drawBattleEventZones(g, this.activeBattleEvent.zones);
+    }
+    this.updateBattleEventBanner();
+
     // 极克制的击杀扩散细环
     for (const ring of this.killRings) {
       const t = 1 - ring.life / ring.maxLife;
@@ -6685,60 +7109,10 @@ export class GameScene extends Phaser.Scene {
     this.timerText.setColor(!this.training && secs <= 5 ? UI_THEME.accentRedHex : UI_THEME.textPrimary);
     this.gearText.setText(`${this.gears}`);
 
-    // 边界警示：醒目警报边框 + 高对比度警报条
-    const outDist = Math.max(
-      0,
-      Math.abs(this.player.x) - WORLD_SAFE_HALF_W,
-      Math.abs(this.player.y) - WORLD_SAFE_HALF_H
-    );
-    const nearDist = Math.max(
-      Math.abs(this.player.x) - (WORLD_SAFE_HALF_W - WORLD_WARN_BAND),
-      Math.abs(this.player.y) - (WORLD_SAFE_HALF_H - WORLD_WARN_BAND)
-    );
-    const hardCap = getHardEnemyCap(this.wave);
-
-    if (this.coopRole === 'guest') {
-      const shouldAlarm = outDist > 0 && this.mode === 'playing';
-      if (shouldAlarm !== this.guestAlarmPlaying) {
-        this.guestAlarmPlaying = shouldAlarm;
-        sound.alarm(shouldAlarm);
-      }
-    }
-
-    if (outDist > 0) {
-      const pulse = 0.5 + Math.sin(this.animT * 10) * 0.4;
-      // 屏幕四周红色呼吸警报框
-      ug.lineStyle(10, UI_THEME.accentRed, pulse * 0.55);
-      ug.strokeRect(5, 5, GAME_WIDTH - 10, GAME_HEIGHT - 10);
-      ug.lineStyle(3, 0xfef08a, pulse * 0.45);
-      ug.strokeRect(12, 12, GAME_WIDTH - 24, GAME_HEIGHT - 24);
-      // 顶部中央高对比度警报底条
-      ug.fillStyle(0x2a090d, 0.88);
-      ug.lineStyle(2, UI_THEME.accentRed, 0.95);
-      ug.fillRoundedRect(GAME_WIDTH / 2 - 220, 82, 440, 30, 6);
-      ug.strokeRoundedRect(GAME_WIDTH / 2 - 220, 82, 440, 30, 6);
-      const currentEnemyCount = this.coopRole === 'guest'
-        ? (this.guestState?.enemyCount ?? this.guestState?.enemies.length ?? 0)
-        : this.enemies.length;
-      this.boundaryWarnText.setText(`⚠ 警报：已越界！怪潮暴走中 (${currentEnemyCount}/${hardCap})`);
-      this.boundaryWarnText.setColor('#ffe4e6');
-      this.boundaryWarnText.setPosition(GAME_WIDTH / 2, 97);
-      this.boundaryWarnText.setAlpha(0.85 + Math.sin(this.animT * 12) * 0.15);
-    } else if (nearDist > 0) {
-      const pulse = 0.35 + Math.sin(this.animT * 6) * 0.25;
-      // 屏幕四周琥珀色轻微警报框
-      ug.lineStyle(6, UI_THEME.accentOrange, pulse * 0.5);
-      ug.strokeRect(3, 3, GAME_WIDTH - 6, GAME_HEIGHT - 6);
-      ug.fillStyle(0x291a04, 0.84);
-      ug.lineStyle(1.5, UI_THEME.accentOrange, 0.9);
-      ug.fillRoundedRect(GAME_WIDTH / 2 - 190, 82, 380, 28, 6);
-      ug.strokeRoundedRect(GAME_WIDTH / 2 - 190, 82, 380, 28, 6);
-      this.boundaryWarnText.setText(`⚠ 警告：靠近边界 · 出现 +2 波强化怪`);
-      this.boundaryWarnText.setColor('#fef08a');
-      this.boundaryWarnText.setPosition(GAME_WIDTH / 2, 96);
-      this.boundaryWarnText.setAlpha(0.95);
-    } else {
-      this.boundaryWarnText.setAlpha(0);
+    // 毒圈边界不显示明显文字/弹窗/边框警示，仅靠绿色云团毒圈与真实掉血反馈
+    this.boundaryWarnText.setAlpha(0);
+    if (this.guestAlarmPlaying) {
+      this.guestAlarmPlaying = false;
     }
 
     // 顶部固定工业风 Boss 大血条 HUD（带 50% 转阶段刻度线与护盾/瘫痪状态；客机端从快照读取）

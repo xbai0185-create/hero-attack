@@ -189,7 +189,7 @@ export class Enemy {
         : (wave <= 10 ? 1.0 : wave <= 20 ? 1 + (wave - 10) * 0.05 : 1.5 * Math.pow(1.2, wave - 20));
       const baseHp = isFinal ? 10290 : 5020;
 
-      this.r = isFinal ? 52 : 42;
+      this.r = isFinal ? 63 : 51;
       this.baseMaxHp = Math.round(baseHp * wFactor * diff.hpMult * outHpMult);
       this.maxHp = Math.max(1, Math.round(this.baseMaxHp * hpMult));
       this.hp = this.maxHp;
@@ -217,12 +217,12 @@ export class Enemy {
       : (1 + 19 * 0.21 + Math.pow(19, 2) * 0.003) * Math.pow(1.09, wave - 20);
 
     const table: Record<Exclude<EnemyKind, 'boss'>, { name: string; r: number; hp: number; speed: number; dmg: number; gears: number; xp: number; color: number; eye: number; cd: number }> = {
-      chaser:   { name: '追击怪',     r: 17, hp: 18, speed: 90,  dmg: 7,  gears: 2, xp: 3, color: 0xcbd5e1, eye: 0xff4757, cd: 0 },
-      dasher:   { name: '冲锋快怪',   r: 14, hp: 13, speed: 145, dmg: 6,  gears: 2, xp: 3, color: 0xffd1d6, eye: 0xff2e4c, cd: 0 },
-      tank:     { name: '重甲肉盾',   r: 24, hp: 52, speed: 63,  dmg: 11, gears: 5, xp: 6, color: 0x94a3b8, eye: 0xff6b35, cd: 0 },
-      shooter:  { name: '远程射手',   r: 19, hp: 28, speed: 74,  dmg: 8,  gears: 4, xp: 5, color: 0xc4b5fd, eye: 0xff385c, cd: 1.9 + Math.random() },
-      bomber:   { name: '自爆电容怪', r: 16, hp: 16, speed: 118, dmg: 9,  gears: 3, xp: 4, color: 0xfdba74, eye: 0xff1e42, cd: 0 },
-      shielder: { name: '护盾支援怪', r: 18, hp: 24, speed: 70,  dmg: 6,  gears: 4, xp: 5, color: 0x67e8f9, eye: 0x0284c7, cd: 0 }
+      chaser:   { name: '追击怪',     r: 20.6, hp: 18, speed: 90,  dmg: 7,  gears: 2, xp: 3, color: 0xcbd5e1, eye: 0xff4757, cd: 0 },
+      dasher:   { name: '冲锋快怪',   r: 17.6, hp: 13, speed: 145, dmg: 6,  gears: 2, xp: 3, color: 0xffd1d6, eye: 0xff2e4c, cd: 0 },
+      tank:     { name: '重甲肉盾',   r: 29.4, hp: 52, speed: 63,  dmg: 11, gears: 5, xp: 6, color: 0x94a3b8, eye: 0xff6b35, cd: 0 },
+      shooter:  { name: '远程射手',   r: 23.5, hp: 28, speed: 74,  dmg: 8,  gears: 4, xp: 5, color: 0xc4b5fd, eye: 0xff385c, cd: 1.9 + Math.random() },
+      bomber:   { name: '自爆电容怪', r: 19.6, hp: 16, speed: 118, dmg: 9,  gears: 3, xp: 4, color: 0xfdba74, eye: 0xff1e42, cd: 0 },
+      shielder: { name: '护盾支援怪', r: 22.5, hp: 24, speed: 70,  dmg: 6,  gears: 4, xp: 5, color: 0x67e8f9, eye: 0x0284c7, cd: 0 }
     };
     const cfg = table[type];
 
@@ -742,28 +742,29 @@ export class Enemy {
       g.lineStyle(this.phase === 2 ? 6 : 5, ringCol, this.phase === 2 ? 0.65 : 0.45);
       g.strokeCircle(cx, cy, this.r + 12 + Math.sin(animT * ringSpeed) * 4);
 
+      const bk = isFinal ? this.r / 52 : this.r / 42;
       g.fillStyle(fillCol, 1);
-      g.lineStyle(4, strokeCol, 1);
-      g.fillRoundedRect(cx - rx, cy - ry, rx * 2, ry * 1.9, isFinal ? 26 : 20);
-      g.strokeRoundedRect(cx - rx, cy - ry, rx * 2, ry * 1.9, isFinal ? 26 : 20);
+      g.lineStyle(4.5, strokeCol, 1);
+      g.fillRoundedRect(cx - rx, cy - ry, rx * 2, ry * 1.9, (isFinal ? 26 : 20) * bk);
+      g.strokeRoundedRect(cx - rx, cy - ry, rx * 2, ry * 1.9, (isFinal ? 26 : 20) * bk);
 
       // 小犄角
       g.fillStyle(ringCol, 1);
-      g.fillTriangle(cx - 22, cy - ry + 2, cx - 10, cy - ry - (isFinal ? 18 : 11), cx, cy - ry + 2);
-      g.fillTriangle(cx + 22, cy - ry + 2, cx + 10, cy - ry - (isFinal ? 18 : 11), cx, cy - ry + 2);
+      g.fillTriangle(cx - 22 * bk, cy - ry + 2 * bk, cx - 10 * bk, cy - ry - (isFinal ? 18 : 11) * bk, cx, cy - ry + 2 * bk);
+      g.fillTriangle(cx + 22 * bk, cy - ry + 2 * bk, cx + 10 * bk, cy - ry - (isFinal ? 18 : 11) * bk, cx, cy - ry + 2 * bk);
       // 发光面罩
       g.fillStyle(0x1e293b, 1);
-      g.fillRoundedRect(cx - rx * 0.72, cy - 13, rx * 1.44, 24, 9);
+      g.fillRoundedRect(cx - rx * 0.72, cy - 13 * bk, rx * 1.44, 24 * bk, 9 * bk);
       g.fillStyle(ringCol, 1);
-      g.fillRoundedRect(cx - 24, cy - 6, 16, 10, 4);
-      g.fillRoundedRect(cx + 8, cy - 6, 16, 10, 4);
+      g.fillRoundedRect(cx - 24 * bk, cy - 6 * bk, 16 * bk, 10 * bk, 4 * bk);
+      g.fillRoundedRect(cx + 8 * bk, cy - 6 * bk, 16 * bk, 10 * bk, 4 * bk);
       // 格栅嘴
-      g.lineStyle(3, ringCol, 1);
-      g.lineBetween(cx - 16, cy + 20, cx + 16, cy + 20);
+      g.lineStyle(3.2, ringCol, 1);
+      g.lineBetween(cx - 16 * bk, cy + 20 * bk, cx + 16 * bk, cy + 20 * bk);
 
       if (flashed) {
         g.fillStyle(0xffffff, flashOverlayAlpha);
-        g.fillRoundedRect(cx - rx, cy - ry, rx * 2, ry * 1.9, isFinal ? 26 : 20);
+        g.fillRoundedRect(cx - rx, cy - ry, rx * 2, ry * 1.9, (isFinal ? 26 : 20) * bk);
       }
 
       // 瘫痪状态电火花提示
@@ -773,8 +774,8 @@ export class Enemy {
       }
 
       // 头顶简短血条（屏幕顶部另有固定大血条 HUD）
-      const bw = isFinal ? 116 : 96;
-      const by = cy - ry - 26;
+      const bw = (isFinal ? 116 : 96) * bk;
+      const by = cy - ry - 26 * bk;
       g.fillStyle(0x2a3347, 0.35);
       g.fillRoundedRect(cx - bw / 2, by, bw, 8, 4);
       g.fillStyle(this.shielded ? 0xfbbf24 : ringCol, 1);
@@ -783,24 +784,26 @@ export class Enemy {
     }
 
     if (this.type === 'tank') {
+      const k = this.r / 24;
       g.fillStyle(fillCol, 1);
-      g.lineStyle(2.8, strokeCol, 1);
-      g.fillRoundedRect(cx - rx, cy - ry * 0.9, rx * 2, ry * 1.8, 12);
-      g.strokeRoundedRect(cx - rx, cy - ry * 0.9, rx * 2, ry * 1.8, 12);
+      g.lineStyle(3, strokeCol, 1);
+      g.fillRoundedRect(cx - rx, cy - ry * 0.9, rx * 2, ry * 1.8, 12 * k);
+      g.strokeRoundedRect(cx - rx, cy - ry * 0.9, rx * 2, ry * 1.8, 12 * k);
       g.fillStyle(0x334155, 1);
-      g.fillRoundedRect(cx - 15, cy - 7, 30, 11, 5);
+      g.fillRoundedRect(cx - 15 * k, cy - 7 * k, 30 * k, 11 * k, 5 * k);
       g.fillStyle(this.eyeColor, 1);
-      g.fillRoundedRect(cx - 10, cy - 4, 7, 5, 2);
-      g.fillRoundedRect(cx + 3, cy - 4, 7, 5, 2);
+      g.fillRoundedRect(cx - 10 * k, cy - 4 * k, 7 * k, 5 * k, 2 * k);
+      g.fillRoundedRect(cx + 3 * k, cy - 4 * k, 7 * k, 5 * k, 2 * k);
       if (flashed) {
         g.fillStyle(0xffffff, flashOverlayAlpha);
-        g.fillRoundedRect(cx - rx, cy - ry * 0.9, rx * 2, ry * 1.8, 12);
+        g.fillRoundedRect(cx - rx, cy - ry * 0.9, rx * 2, ry * 1.8, 12 * k);
       }
       this.drawStatusOverlays(g, cx, cy, animT);
       return;
     }
 
     if (this.type === 'bomber') {
+      const k = this.r / 16;
       const arming = this.fuseState === 'arming';
       const pulse = arming ? 0.5 + Math.sin(animT * 36) * 0.5 : 0.25 + Math.sin(animT * 8) * 0.2;
       const bodyCol = arming && pulse > 0.65 ? 0xff4757 : this.color;
@@ -811,19 +814,19 @@ export class Enemy {
 
       // 圆形炸弹电容机身
       g.fillStyle(bodyCol, 1);
-      g.lineStyle(2.8, arming ? 0xfef08a : 0x7c2d12, 1);
+      g.lineStyle(3, arming ? 0xfef08a : 0x7c2d12, 1);
       g.fillCircle(cx, cy, rx * 0.96);
       g.strokeCircle(cx, cy, rx * 0.96);
       // 顶部引信棒
-      g.lineStyle(3, 0x334155, 1);
-      g.lineBetween(cx, cy - ry * 0.9, cx, cy - ry - 7);
+      g.lineStyle(3.2, 0x334155, 1);
+      g.lineBetween(cx, cy - ry * 0.9, cx, cy - ry - 7 * k);
       g.fillStyle(arming ? 0xfef08a : 0xff1e42, 1);
-      g.fillCircle(cx, cy - ry - 9, arming ? 5 : 3.5);
+      g.fillCircle(cx, cy - ry - 9 * k, (arming ? 5 : 3.5) * k);
       // 电容芯灯
       g.fillStyle(0x1e293b, 1);
-      g.fillRoundedRect(cx - 9, cy - 5, 18, 10, 4);
+      g.fillRoundedRect(cx - 9 * k, cy - 5 * k, 18 * k, 10 * k, 4 * k);
       g.fillStyle(arming ? 0xfef08a : 0xff1e42, 1);
-      g.fillCircle(cx, cy, 4);
+      g.fillCircle(cx, cy, 4 * k);
       if (flashed) {
         g.fillStyle(0xffffff, flashOverlayAlpha);
         g.fillCircle(cx, cy, rx * 0.96);
@@ -833,6 +836,7 @@ export class Enemy {
     }
 
     if (this.type === 'shielder') {
+      const k = this.r / 18;
       const pulse = 0.22 + Math.sin(animT * 6) * 0.08;
       // 护盾支援光环（低饱和、清晰可读）
       g.fillStyle(0x22d3ee, 0.045);
@@ -842,7 +846,7 @@ export class Enemy {
 
       // 菱形护盾发生器机身
       g.fillStyle(fillCol, 1);
-      g.lineStyle(2.8, flashed ? 0xffffff : 0x0e7490, 1);
+      g.lineStyle(3, flashed ? 0xffffff : 0x0e7490, 1);
       g.beginPath();
       g.moveTo(cx, cy - ry * 1.15);
       g.lineTo(cx + rx * 1.05, cy);
@@ -853,9 +857,9 @@ export class Enemy {
       g.strokePath();
 
       g.fillStyle(0x0c4a6e, 1);
-      g.fillCircle(cx, cy, 8);
+      g.fillCircle(cx, cy, 8 * k);
       g.fillStyle(0x38bdf8, 1);
-      g.fillCircle(cx, cy, 4.5);
+      g.fillCircle(cx, cy, 4.5 * k);
 
       if (flashed) {
         g.fillStyle(0xffffff, flashOverlayAlpha);
@@ -872,15 +876,16 @@ export class Enemy {
     }
 
     if (this.type === 'dasher') {
+      const k = this.r / 14;
       g.fillStyle(fillCol, 1);
-      g.lineStyle(2.6, strokeCol, 1);
+      g.lineStyle(2.8, strokeCol, 1);
       g.fillEllipse(cx, cy, rx * 2.1, ry * 1.8);
       g.strokeEllipse(cx, cy, rx * 2.1, ry * 1.8);
       g.fillStyle(0x1e293b, 1);
-      g.fillRoundedRect(cx - 10, cy - 5, 20, 9, 4);
+      g.fillRoundedRect(cx - 10 * k, cy - 5 * k, 20 * k, 9 * k, 4 * k);
       g.fillStyle(this.eyeColor, 1);
-      g.fillCircle(cx - 4.5, cy - 0.5, 2.8);
-      g.fillCircle(cx + 4.5, cy - 0.5, 2.8);
+      g.fillCircle(cx - 4.5 * k, cy - 0.5 * k, 2.8 * k);
+      g.fillCircle(cx + 4.5 * k, cy - 0.5 * k, 2.8 * k);
       if (flashed) {
         g.fillStyle(0xffffff, flashOverlayAlpha);
         g.fillEllipse(cx, cy, rx * 2.1, ry * 1.8);
@@ -890,20 +895,21 @@ export class Enemy {
     }
 
     // Chaser & Shooter 可爱天线小机器人
-    g.lineStyle(2.5, 0x334155, 1);
-    g.lineBetween(cx, cy - ry, cx, cy - ry - 8);
+    const k = this.r / (this.type === 'shooter' ? 19 : 17);
+    g.lineStyle(2.7, 0x334155, 1);
+    g.lineBetween(cx, cy - ry, cx, cy - ry - 8 * k);
     g.fillStyle(this.eyeColor, 1);
-    g.fillCircle(cx, cy - ry - 10, 3.5);
+    g.fillCircle(cx, cy - ry - 10 * k, 3.5 * k);
 
     g.fillStyle(fillCol, 1);
-    g.lineStyle(2.6, strokeCol, 1);
+    g.lineStyle(2.8, strokeCol, 1);
     g.fillEllipse(cx, cy, rx * 2, ry * 2);
     g.strokeEllipse(cx, cy, rx * 2, ry * 2);
     g.fillStyle(0x1e293b, 1);
-    g.fillRoundedRect(cx - 11, cy - 5, 22, 10, 5);
+    g.fillRoundedRect(cx - 11 * k, cy - 5 * k, 22 * k, 10 * k, 5 * k);
     g.fillStyle(this.eyeColor, 1);
-    g.fillEllipse(cx - 5, cy, 6.4, 4.8);
-    g.fillEllipse(cx + 5, cy, 6.4, 4.8);
+    g.fillEllipse(cx - 5 * k, cy, 6.4 * k, 4.8 * k);
+    g.fillEllipse(cx + 5 * k, cy, 6.4 * k, 4.8 * k);
     if (flashed) {
       g.fillStyle(0xffffff, flashOverlayAlpha);
       g.fillEllipse(cx, cy, rx * 2, ry * 2);

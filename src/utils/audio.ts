@@ -6,6 +6,8 @@ import { FEEL_CONFIG } from './constants';
  */
 export class SynthAudio {
   private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private limiter: DynamicsCompressorNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private pickupCombo = 0;
   private lastPickupT = 0;
@@ -13,11 +15,25 @@ export class SynthAudio {
   public muted = false;
   public volume = 1.0;
 
+  // 整体响度提升倍率（配合高阈值压限器与短延音包络，确保电脑和手机扬声器清晰响亮）
+  private static readonly LOUDNESS_BOOST = 6.0;
+
   public unlock(): void {
     if (!this.ctx) {
       const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (AC) {
         this.ctx = new AC();
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.value = 1.2;
+        this.limiter = this.ctx.createDynamicsCompressor();
+        this.limiter.threshold.setValueAtTime(-2, this.ctx.currentTime);
+        this.limiter.knee.setValueAtTime(6, this.ctx.currentTime);
+        this.limiter.ratio.setValueAtTime(12, this.ctx.currentTime);
+        this.limiter.attack.setValueAtTime(0.002, this.ctx.currentTime);
+        this.limiter.release.setValueAtTime(0.06, this.ctx.currentTime);
+        this.masterGain.connect(this.limiter);
+        this.limiter.connect(this.ctx.destination);
+
         const sampleCount = Math.floor(this.ctx.sampleRate * 0.5);
         this.noiseBuffer = this.ctx.createBuffer(1, sampleCount, this.ctx.sampleRate);
         const data = this.noiseBuffer.getChannelData(0);
@@ -44,22 +60,34 @@ export class SynthAudio {
     this.volume = Math.max(0, Math.min(1, val));
   }
 
+  private getOutputNode(): AudioNode | null {
+    return this.masterGain ?? this.ctx?.destination ?? null;
+  }
+
   private tone(freq: number, endFreq: number, dur: number, type: OscillatorType = 'sine', vol = 0.08): void {
     if (this.muted || !this.ctx || this.volume <= 0.001) return;
+    const out = this.getOutputNode();
+    if (!out) return;
     const t = this.ctx.currentTime;
+    const effDur = Math.max(0.085, dur);
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = type;
     osc.frequency.setValueAtTime(freq, t);
     if (endFreq !== freq) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(28, endFreq), t + dur);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(28, endFreq), t + effDur);
     }
-    gain.gain.setValueAtTime(vol * FEEL_CONFIG.audio.masterVol * this.volume, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    const peak = Math.min(1.0, vol * FEEL_CONFIG.audio.masterVol * this.volume * SynthAudio.LOUDNESS_BOOST);
+    const attackEnd = t + Math.min(0.004, effDur * 0.1);
+    const holdEnd = t + effDur * 0.45;
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(peak, attackEnd);
+    gain.gain.setValueAtTime(peak * 0.85, holdEnd);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + effDur);
     osc.connect(gain);
-    gain.connect(this.ctx.destination);
+    gain.connect(out);
     osc.start(t);
-    osc.stop(t + dur);
+    osc.stop(t + effDur + 0.01);
   }
 
   private noiseBurst(
@@ -70,22 +98,30 @@ export class SynthAudio {
     filterType: BiquadFilterType = 'bandpass'
   ): void {
     if (this.muted || !this.ctx || !this.noiseBuffer || this.volume <= 0.001) return;
+    const out = this.getOutputNode();
+    if (!out) return;
     const t = this.ctx.currentTime;
+    const effDur = Math.max(0.065, dur);
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
     const filter = this.ctx.createBiquadFilter();
     filter.type = filterType;
     filter.frequency.setValueAtTime(filterFreq, t);
-    filter.frequency.exponentialRampToValueAtTime(Math.max(120, filterFreq * 0.38), t + dur);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(120, filterFreq * 0.38), t + effDur);
     filter.Q.setValueAtTime(Q, t);
     const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(vol * FEEL_CONFIG.audio.masterVol * this.volume, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    const peak = Math.min(1.0, vol * FEEL_CONFIG.audio.masterVol * this.volume * SynthAudio.LOUDNESS_BOOST);
+    const attackEnd = t + Math.min(0.004, effDur * 0.12);
+    const holdEnd = t + effDur * 0.4;
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(peak, attackEnd);
+    gain.gain.setValueAtTime(peak * 0.82, holdEnd);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + effDur);
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(this.ctx.destination);
+    gain.connect(out);
     src.start(t);
-    src.stop(t + dur);
+    src.stop(t + effDur + 0.01);
   }
 
   public laser(): void {

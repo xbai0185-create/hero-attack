@@ -84,12 +84,22 @@ export function applyResponsiveCamera(scene: Phaser.Scene): SceneViewport {
 let activeQualityScale = 1;
 let qualityHighEnabled = false;
 
-/** 计算当前设备在高画质开关下实际使用的渲染倍率（手机上限 1.5×，PC 上限 2×） */
+/**
+ * 计算当前设备实际使用的画布渲染倍率。
+ * - 手机等小屏高分屏默认至少按 2×（受 1920px 长边上限保护）渲染，避免 100% 缩放时只有 844×390 低清画布，必须缩到 50% 才清晰；
+ * - 桌面端在关闭高画质时保持 1× 流畅模式，开启高画质时最高 2×。
+ */
 export function getEffectiveQualityScale(highQuality: boolean): number {
-  if (!highQuality || typeof window === 'undefined') return 1;
+  if (typeof window === 'undefined') return 1;
   const dpr = window.devicePixelRatio || 1;
-  const cap = isTouchDevice() ? 1.5 : 2;
-  return Math.max(1, Math.min(dpr, cap));
+  const longSide = Math.max(window.innerWidth || 0, window.innerHeight || 0);
+  if (isTouchDevice()) {
+    const cap = highQuality ? 2 : 1.75;
+    const widthSafeCap = longSide > 0 ? Math.max(1, 1920 / longSide) : cap;
+    return Math.max(1, Math.min(dpr, cap, widthSafeCap));
+  }
+  if (!highQuality) return 1;
+  return Math.max(1, Math.min(dpr, 2));
 }
 
 let isApplyingQuality = false;
