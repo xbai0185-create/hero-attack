@@ -89,6 +89,8 @@ export interface EnemySpawnOptions {
  * 狙击/十字旋转镭射、大范围红圈导弹、EMP 电磁震荡环与供能信标减伤机制
  */
 export class Enemy {
+  private static nextNetId = 1;
+  public readonly netId = Enemy.nextNetId++;
   public readonly type: EnemyKind;
   public readonly bossTier: BossTier;
   public readonly displayName: string;

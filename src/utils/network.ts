@@ -70,10 +70,13 @@ export interface NetSnapshotPlayer {
 }
 
 export interface NetSnapshotEnemy {
+  id?: number;
   t: EnemyKind;
   bt?: 'mid' | 'final';
   x: number;
   y: number;
+  vx?: number;
+  vy?: number;
   r: number;
   hp: number;
   maxHp: number;
@@ -875,6 +878,12 @@ class CoopNetworkManager {
     for (const conn of this.guestConns.values()) {
       if (conn.open) conn.send(msg);
     }
+  }
+
+  public sendTo(guestId: string, msg: NetMessage): void {
+    if (this.role !== 'host') return;
+    const conn = this.guestConns.get(guestId);
+    if (conn?.open) conn.send(msg);
   }
 
   public sendInput(mx: number, my: number): void {

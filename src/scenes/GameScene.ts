@@ -1944,7 +1944,9 @@ export class GameScene extends Phaser.Scene {
         this.player.x = this.guestTargetX;
         this.player.y = this.guestTargetY;
       } else {
-        const corr = Math.min(1, 1 - Math.exp(-10 * dt));
+        // 小误差放缓拉回，减少高 RTT 下的粘滞与回弹感
+        const rate = dist < 28 ? 2.5 : 8;
+        const corr = Math.min(1, 1 - Math.exp(-rate * dt));
         this.player.x += (this.guestTargetX - this.player.x) * corr;
         this.player.y += (this.guestTargetY - this.player.y) * corr;
       }
@@ -2568,7 +2570,32 @@ export class GameScene extends Phaser.Scene {
     const r2 = (n: number) => Math.round(n * 100) / 100;
     const bosses = this.enemies.filter(e => e.type === 'boss');
     const nonBosses = this.enemies.filter(e => e.type !== 'boss');
-    const cappedEnemies = nonBosses.length + bosses.length > 180
+    const packEnemy = (e: Enemy) => ({
+      id: e.netId,
+      t: e.type,
+      bt: e.type === 'boss' ? e.bossTier : undefined,
+      x: Math.round(e.x),
+      y: Math.round(e.y),
+      vx: Math.round(e.vx),
+      vy: Math.round(e.vy),
+      r: e.r,
+      hp: Math.ceil(e.hp),
+      maxHp: e.maxHp,
+      phase: e.type === 'boss' ? e.phase : undefined,
+      sh: e.type === 'boss' ? e.shielded : undefined,
+      pz: e.type === 'boss' ? e.paralyzeTimer > 0 : undefined,
+      as: e.auraShielded || undefined,
+      fl: e.flash > 0 ? r2(e.flash) : undefined,
+      sq: e.squash > 0.01 ? r2(e.squash) : undefined,
+      fm: e.type === 'bomber' && e.fuseState === 'arming'
+        ? r2(clamp(1 - e.fuseTimer / Math.max(0.05, e.fuseMax), 0, 1))
+        : undefined,
+      sw: e.spawnWarn > 0 ? r2(e.spawnWarn) : undefined,
+      name: e.type === 'boss' ? e.displayName : undefined
+    });
+    const healPickups = this.pickups.filter(p => p.type === 'heal');
+    const gearPickups = this.pickups.filter(p => p.type !== 'heal');
+    const baseEnemies = nonBosses.length + bosses.length > 180
       ? [
           ...bosses,
           ...nonBosses
@@ -2668,26 +2695,7 @@ export class GameScene extends Phaser.Scene {
           }))
         }))
       ],
-      enemies: cappedEnemies.map(e => ({
-        t: e.type,
-        bt: e.type === 'boss' ? e.bossTier : undefined,
-        x: Math.round(e.x),
-        y: Math.round(e.y),
-        r: e.r,
-        hp: Math.ceil(e.hp),
-        maxHp: e.maxHp,
-        phase: e.type === 'boss' ? e.phase : undefined,
-        sh: e.type === 'boss' ? e.shielded : undefined,
-        pz: e.type === 'boss' ? e.paralyzeTimer > 0 : undefined,
-        as: e.auraShielded || undefined,
-        fl: e.flash > 0 ? r2(e.flash) : undefined,
-        sq: e.squash > 0.01 ? r2(e.squash) : undefined,
-        fm: e.type === 'bomber' && e.fuseState === 'arming'
-          ? r2(clamp(1 - e.fuseTimer / Math.max(0.05, e.fuseMax), 0, 1))
-          : undefined,
-        sw: e.spawnWarn > 0 ? r2(e.spawnWarn) : undefined,
-        name: e.type === 'boss' ? e.displayName : undefined
-      })),
+      enemies: baseEnemies.map(packEnemy),
       eBullets: this.enemyBullets.slice(0, 140).map(b => ({
         x: Math.round(b.x),
         y: Math.round(b.y),
@@ -2802,7 +2810,58 @@ export class GameScene extends Phaser.Scene {
         maxR: emp.maxR
       }))
     };
-    coopNet.broadcast(pkt);
+    if (this.remotePlayers.length === 0 || (this.enemies.length <= 180 && this.enemyBullets.length <= 140 && this.pickups.length <= 100)) {
+      coopNet.broadcast(pkt);
+      return;
+    }
+    for (const rp of this.remotePlayers) {
+      const gx = rp.x;
+      const gy = rp.y;
+      const guestEnemies = nonBosses.length + bosses.length > 180
+        ? [
+            ...bosses,
+            ...nonBosses
+              .slice()
+              .sort((a, b) => ((a.x - gx) ** 2 + (a.y - gy) ** 2) - ((b.x - gx) ** 2 + (b.y - gy) ** 2))
+              .slice(0, Math.max(0, 180 - bosses.length))
+          ].map(packEnemy)
+        : pkt.enemies;
+      const guestEBullets = this.enemyBullets.length > 140
+        ? this.enemyBullets
+            .slice()
+            .sort((a, b) => ((a.x - gx) ** 2 + (a.y - gy) ** 2) - ((b.x - gx) ** 2 + (b.y - gy) ** 2))
+            .slice(0, 140)
+            .map(b => ({
+              x: Math.round(b.x),
+              y: Math.round(b.y),
+              vx: Math.round(b.vx),
+              vy: Math.round(b.vy),
+              r: b.r,
+              c: b.color,
+              sub: b.isSub || undefined
+            }))
+        : pkt.eBullets;
+      const guestPickups = this.pickups.length > 100
+        ? [
+            ...healPickups
+              .slice()
+              .sort((a, b) => ((a.x - gx) ** 2 + (a.y - gy) ** 2) - ((b.x - gx) ** 2 + (b.y - gy) ** 2)),
+            ...gearPickups
+              .slice()
+              .sort((a, b) => ((a.x - gx) ** 2 + (a.y - gy) ** 2) - ((b.x - gx) ** 2 + (b.y - gy) ** 2))
+          ].slice(0, 100).map(p => ({
+            x: Math.round(p.x),
+            y: Math.round(p.y),
+            k: p.type
+          }))
+        : pkt.pickups;
+      coopNet.sendTo(rp.id, {
+        ...pkt,
+        enemies: guestEnemies,
+        eBullets: guestEBullets,
+        pickups: guestPickups
+      });
+    }
   }
 
   private stepGameplay(dt: number): void {
@@ -6182,16 +6241,25 @@ export class GameScene extends Phaser.Scene {
         const exDt = this.guestStateRecvTime > 0
           ? Math.min(0.12, Math.max(0, (performance.now() - this.guestStateRecvTime) / 1000))
           : 0;
+        const seenEnemyKeys = new Set<string>();
+        const lerpAlpha = Math.min(1, 1 - Math.exp(-14 * this.lastFrameDt));
         for (const e of gs.enemies) {
           const isBoss = e.t === 'boss';
-          const cacheKey = isBoss ? `boss:${e.bt ?? 'mid'}` : e.t;
+          const cacheKey = e.id !== undefined ? String(e.id) : (isBoss ? `boss:${e.bt ?? 'mid'}` : e.t);
+          seenEnemyKeys.add(cacheKey);
+          const targetX = e.x + (e.vx ?? 0) * exDt * 0.45;
+          const targetY = e.y + (e.vy ?? 0) * exDt * 0.45;
           let eObj = this.guestEnemyCache.get(cacheKey);
           if (!eObj) {
-            eObj = new Enemy(e.t, e.x, e.y, this.wave, 1, isBoss ? { bossTier: e.bt ?? 'mid' } : undefined);
+            eObj = new Enemy(e.t, targetX, targetY, this.wave, 1, isBoss ? { bossTier: e.bt ?? 'mid' } : undefined);
             this.guestEnemyCache.set(cacheKey, eObj);
+          } else if (e.id === undefined || Math.hypot(targetX - eObj.x, targetY - eObj.y) > 200) {
+            eObj.x = targetX;
+            eObj.y = targetY;
+          } else {
+            eObj.x += (targetX - eObj.x) * lerpAlpha;
+            eObj.y += (targetY - eObj.y) * lerpAlpha;
           }
-          eObj.x = e.x;
-          eObj.y = e.y;
           eObj.hp = e.hp;
           eObj.maxHp = Math.max(1, e.maxHp);
           eObj.spawnWarn = Math.max(0, (e.sw ?? 0) - exDt);
@@ -6206,19 +6274,26 @@ export class GameScene extends Phaser.Scene {
           eObj.draw(g, this.animT);
           // 同步自爆电容怪引信预警圈
           if (e.t === 'bomber' && e.fm !== undefined && e.fm > 0) {
-            this.drawBomberFuseWarning(g, e.x, e.y, e.fm);
+            this.drawBomberFuseWarning(g, eObj.x, eObj.y, e.fm);
           }
           // 同步敌人/Boss 血条
           if (eObj.spawnWarn <= 0 && e.maxHp > 0 && (isBoss || e.hp < e.maxHp)) {
             const bw = isBoss ? Math.max(76, e.r * 1.9) : Math.max(26, e.r * 1.4);
             const bh = isBoss ? 8 : 4;
-            const bx = e.x - bw / 2;
-            const by = e.y - e.r - (isBoss ? 18 : 10);
+            const bx = eObj.x - bw / 2;
+            const by = eObj.y - e.r - (isBoss ? 18 : 10);
             const ratio = clamp(e.hp / e.maxHp, 0, 1);
             g.fillStyle(0x09090b, 0.85);
             g.fillRect(bx, by, bw, bh);
             g.fillStyle(isBoss ? UI_THEME.accentRed : UI_THEME.accentOrange, 1);
             g.fillRect(bx, by, bw * ratio, bh);
+          }
+        }
+        if (this.guestEnemyCache.size > seenEnemyKeys.size) {
+          for (const k of this.guestEnemyCache.keys()) {
+            if (!seenEnemyKeys.has(k)) {
+              this.guestEnemyCache.delete(k);
+            }
           }
         }
         if (gs.rings) {
