@@ -187,6 +187,23 @@ export interface NetSnapshotBeacon {
   fl?: boolean;
 }
 
+export interface NetSnapshotFloatText {
+  x: number;
+  y: number;
+  t: string;
+  c: string;
+  s?: number;
+  p?: boolean;
+}
+
+export type NetSfxKind = 'hit' | 'crit' | 'boom' | 'laser' | 'zap' | 'missile' | 'hurt' | 'shield' | 'pickup' | 'waveEnd';
+
+export interface NetSnapshotSfx {
+  k: NetSfxKind;
+  x?: number;
+  y?: number;
+}
+
 export interface NetStatePacket {
   type: 'state';
   roomCode?: string;
@@ -212,6 +229,8 @@ export interface NetStatePacket {
   beams?: NetSnapshotBeam[];
   slashes?: NetSnapshotSlash[];
   bolts?: NetSnapshotLightning[];
+  floats?: NetSnapshotFloatText[];
+  sfx?: NetSnapshotSfx[];
   missiles: NetSnapshotMissile[];
   pylons: NetSnapshotPylon[];
   lasers: NetSnapshotLaser[];

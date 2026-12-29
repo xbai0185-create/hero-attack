@@ -102,7 +102,7 @@ import {
   saveGameSettings,
   wrapCjkText
 } from '../utils/ui';
-import { coopNet, type CoopRole, type NetLevelUpPick, type NetMessage, type NetStatePacket } from '../utils/network';
+import { coopNet, type CoopRole, type NetLevelUpPick, type NetMessage, type NetSfxKind, type NetSnapshotFloatText, type NetStatePacket } from '../utils/network';
 
 interface RemotePlayerState {
   id: string;
@@ -280,6 +280,9 @@ export class GameScene extends Phaser.Scene {
   private lastGuestMy = 0;
   private lastFrameDt = 0.016;
   private guestStateRecvTime = 0;
+  private guestAlarmPlaying = false;
+  private coopPendingFloats: NetSnapshotFloatText[] = [];
+  private coopPendingSfx: Array<{ k: NetSfxKind; x?: number; y?: number; targetId?: string }> = [];
   private shopAutoTimer = 0;
   private shopTimerText: Phaser.GameObjects.Text | null = null;
   private trainHeroId = 'tech_genius';
@@ -540,6 +543,29 @@ export class GameScene extends Phaser.Scene {
             this.guestTargetY = me.y;
             this.localDowned = me.downed;
             this.localReviveProgress = me.reviveProgress;
+          }
+
+          // 客机播放房主同步过来的伤害飘字、音效与轻微震屏反馈
+          if (Array.isArray(msg.floats) && this.mode === 'playing') {
+            for (const ft of msg.floats) {
+              this.spawnText(ft.x, ft.y, ft.t, ft.c, ft.s ?? 14, Boolean(ft.p));
+            }
+          }
+          if (Array.isArray(msg.sfx) && this.mode === 'playing') {
+            for (const ev of msg.sfx) {
+              switch (ev.k) {
+                case 'hit': sound.hit(); this.addShake(this.shakeConfig.hit * 0.6); break;
+                case 'crit': sound.crit(); this.addShake(this.shakeConfig.crit * 0.75); break;
+                case 'boom': sound.boom(); this.addShake(this.shakeConfig.boom * 0.8); break;
+                case 'laser': sound.laser(); break;
+                case 'zap': sound.zap(); break;
+                case 'missile': sound.missile(); break;
+                case 'hurt': sound.hurt(); this.addShake(this.shakeConfig.hurt * 0.85); break;
+                case 'shield': sound.shield(); break;
+                case 'pickup': sound.pickup(); break;
+                case 'waveEnd': sound.waveEnd(); break;
+              }
+            }
           }
 
           const inPrep = msg.hostMode === 'shop' || msg.hostMode === 'levelup';
@@ -1302,6 +1328,19 @@ export class GameScene extends Phaser.Scene {
     this.floatTexts.push({ obj, wx: x, wy: y, life: 0.62, maxLife: 0.62 });
   }
 
+  private queueCoopFloat(x: number, y: number, t: string, c: string, s = 14, p = false): void {
+    if (this.coopRole !== 'host' || this.remotePlayers.length === 0) return;
+    if (this.coopPendingFloats.length >= 24) return;
+    this.coopPendingFloats.push({ x: Math.round(x), y: Math.round(y), t, c, s, p: p || undefined });
+  }
+
+  private queueCoopSfx(k: NetSfxKind, x?: number, y?: number, targetId?: string): void {
+    if (this.coopRole !== 'host' || this.remotePlayers.length === 0) return;
+    if (this.coopPendingSfx.length >= 16) return;
+    if (this.coopPendingSfx.some(ev => ev.k === k && ev.targetId === targetId)) return;
+    this.coopPendingSfx.push({ k, x, y, targetId });
+  }
+
   private getEffectiveAtkSpd(): number {
     const tags = this.weaponSys.getTagCounts();
     const techBonus = tags['科技'] >= 2 ? (tags['科技'] - 1) * 6 : 0;
@@ -1495,6 +1534,8 @@ export class GameScene extends Phaser.Scene {
         this.addShake(this.shakeConfig.hit);
         this.triggerHitStop(FEEL_CONFIG.hitStop.hitMs);
       }
+    } else {
+      this.queueCoopSfx(isCrit ? 'crit' : 'hit', hitX, hitY, attackerId);
     }
 
     const dmgColor = e.type === 'boss' && e.shielded
@@ -1507,14 +1548,11 @@ export class GameScene extends Phaser.Scene {
             ? UI_THEME.accentYellowHex
             : UI_THEME.textPrimary;
 
-    this.spawnText(
-      e.x + (Math.random() - 0.5) * 18,
-      e.y - e.r - 6,
-      isCrit ? `${actualDmg}!` : isLightning && wasShieldProtected ? `${actualDmg}⚡` : `${actualDmg}`,
-      dmgColor,
-      isCrit ? 20 : 14,
-      isCrit
-    );
+    const dmgFx = isCrit ? `${actualDmg}!` : isLightning && wasShieldProtected ? `${actualDmg}⚡` : `${actualDmg}`;
+    const dmgFxX = e.x + (Math.random() - 0.5) * 18;
+    const dmgFxY = e.y - e.r - 6;
+    this.spawnText(dmgFxX, dmgFxY, dmgFx, dmgColor, isCrit ? 20 : 14, isCrit);
+    this.queueCoopFloat(dmgFxX, dmgFxY, dmgFx, dmgColor, isCrit ? 20 : 14, isCrit);
 
     if (attackerRp) {
       if (attackerRp.stats.lifesteal > 0 && attackerRp.hp < attackerRp.maxHp) {
@@ -1957,6 +1995,14 @@ export class GameScene extends Phaser.Scene {
     const camLerp = Math.min(1, dt * 8);
     this.camX += (targetCamX - this.camX) * camLerp;
     this.camY += (targetCamY - this.camY) * camLerp;
+
+    for (const f of this.floatTexts) {
+      f.life -= dt;
+      f.wy -= 48 * dt;
+      f.obj.setAlpha(Math.max(0, f.life / f.maxLife));
+      if (f.life <= 0) f.obj.destroy();
+    }
+    this.floatTexts = this.floatTexts.filter(f => f.life > 0);
   }
 
   private damageRemotePlayer(rp: RemotePlayerState, rawDmg: number, hurtCdSec: number): void {
@@ -1967,14 +2013,22 @@ export class GameScene extends Phaser.Scene {
       const absorbed = Math.min(rp.shield, dmg);
       rp.shield -= absorbed;
       dmg -= absorbed;
+      if (absorbed > 0) {
+        this.queueCoopSfx('shield', rp.x, rp.y, rp.id);
+        this.queueCoopFloat(rp.x, rp.y - 36, `-${Math.round(absorbed)}护盾`, UI_THEME.accentCyanHex, 15);
+      }
     }
     if (dmg > 0) {
       rp.hp = Math.max(0, rp.hp - dmg);
+      this.queueCoopSfx('hurt', rp.x, rp.y, rp.id);
+      this.queueCoopFloat(rp.x, rp.y - 52, `-${Math.round(dmg)}`, UI_THEME.accentRedHex, 18);
     }
     if (rp.hp <= 0) {
       rp.downed = true;
       rp.reviveProgress = 0;
-      this.spawnText(rp.x, rp.y - 40, `${rp.name} 倒地！`, UI_THEME.accentCyanHex, 16);
+      const msg = `${rp.name} 倒地！`;
+      this.spawnText(rp.x, rp.y - 40, msg, UI_THEME.accentCyanHex, 16);
+      this.queueCoopFloat(rp.x, rp.y - 40, msg, UI_THEME.accentCyanHex, 16, true);
     }
   }
 
@@ -2470,6 +2524,10 @@ export class GameScene extends Phaser.Scene {
           } else {
             rp.hp = Math.min(rp.maxHp, rp.hp + pk.val);
           }
+          this.queueCoopSfx('pickup', pk.x, pk.y, rp.id);
+          if (pk.type === 'heal') {
+            this.queueCoopFloat(rp.x, rp.y - 32, `+${pk.val}生命`, UI_THEME.accentGreenHex, 15);
+          }
           this.pickups.splice(i, 1);
         }
       }
@@ -2810,7 +2868,12 @@ export class GameScene extends Phaser.Scene {
         maxR: emp.maxR
       }))
     };
-    if (this.remotePlayers.length === 0 || (this.enemies.length <= 180 && this.enemyBullets.length <= 140 && this.pickups.length <= 100)) {
+    const pendingFloats = this.coopPendingFloats;
+    const pendingSfx = this.coopPendingSfx;
+    this.coopPendingFloats = [];
+    this.coopPendingSfx = [];
+
+    if (this.remotePlayers.length === 0) {
       coopNet.broadcast(pkt);
       return;
     }
@@ -2855,11 +2918,31 @@ export class GameScene extends Phaser.Scene {
             k: p.type
           }))
         : pkt.pickups;
+      const guestFloats = pendingFloats.length > 0
+        ? pendingFloats.filter(ft => Math.hypot(ft.x - gx, ft.y - gy) <= 720).slice(0, 16)
+        : undefined;
+      const guestSfx = pendingSfx.length > 0
+        ? pendingSfx
+            .filter(ev => {
+              if (ev.targetId === rp.id) return true;
+              if (!ev.targetId) {
+                if (ev.x !== undefined && ev.y !== undefined) {
+                  return Math.hypot(ev.x - gx, ev.y - gy) <= 620;
+                }
+                return true;
+              }
+              return false;
+            })
+            .slice(0, 8)
+            .map(ev => ({ k: ev.k, x: ev.x !== undefined ? Math.round(ev.x) : undefined, y: ev.y !== undefined ? Math.round(ev.y) : undefined }))
+        : undefined;
       coopNet.sendTo(rp.id, {
         ...pkt,
         enemies: guestEnemies,
         eBullets: guestEBullets,
-        pickups: guestPickups
+        pickups: guestPickups,
+        floats: guestFloats && guestFloats.length > 0 ? guestFloats : undefined,
+        sfx: guestSfx && guestSfx.length > 0 ? guestSfx : undefined
       });
     }
   }
@@ -3491,6 +3574,7 @@ export class GameScene extends Phaser.Scene {
         const rangeScaled = isTesla ? def.range * blastBonus : def.range * (w.tier >= 3 ? 1.15 : 1);
         if (isTesla) {
           if (actor.isHost) sound.zap();
+          else this.queueCoopSfx('zap', actor.x, actor.y, actor.id);
           ws.spawnParticles(actor.x, actor.y, def.color, 18, 260);
           this.killRings.push({
             x: actor.x, y: actor.y,
@@ -3499,6 +3583,7 @@ export class GameScene extends Phaser.Scene {
           });
         } else if (isFrostNova) {
           if (actor.isHost) sound.laser();
+          else this.queueCoopSfx('laser', actor.x, actor.y, actor.id);
           ws.spawnParticles(actor.x, actor.y, def.color, 20, 240);
           this.killRings.push({
             x: actor.x, y: actor.y,
@@ -3563,6 +3648,7 @@ export class GameScene extends Phaser.Scene {
           width: beamW, color: isOverloaded ? 0xc084fc : def.color, life: 0.14, maxLife: 0.14
         });
         if (actor.isHost) sound.laser();
+        else this.queueCoopSfx('laser', actor.x, actor.y, actor.id);
         for (const e of this.enemies) {
           if (e.hp <= 0 || e.spawnWarn > 0) continue;
           const proj = clamp((e.x - startX) * dirX + (e.y - startY) * dirY, 0, beamLen);
@@ -3586,6 +3672,7 @@ export class GameScene extends Phaser.Scene {
 
       if (w.defId === 'arc' && targetEnemy) {
         if (actor.isHost) sound.zap();
+        else this.queueCoopSfx('zap', actor.x, actor.y, actor.id);
         let curr: Enemy | null = targetEnemy;
         const visited = new Set<Enemy>();
         const maxJumps = Math.min(PHASE1_CONFIG.arc.maxChainJumps, 1 + w.tier);
@@ -3623,6 +3710,8 @@ export class GameScene extends Phaser.Scene {
       if (actor.isHost) {
         if (w.defId === 'missile' || w.defId === 'grenade') sound.missile();
         else sound.laser();
+      } else {
+        this.queueCoopSfx(w.defId === 'missile' || w.defId === 'grenade' ? 'missile' : 'laser', actor.x, actor.y, actor.id);
       }
 
       const basePierce = w.defId === 'railgun'
@@ -3959,6 +4048,7 @@ export class GameScene extends Phaser.Scene {
               sound.boom();
               this.addShake(this.shakeConfig.boom);
             }
+            this.queueCoopSfx('boom', b.x, b.y);
             ws.spawnParticles(b.x, b.y, UI_THEME.accentOrange, FEEL_CONFIG.particles.boomCount, FEEL_CONFIG.particles.boomSpeed);
             this.killRings.push({
               x: b.x, y: b.y, rStart: 14, rEnd: b.splash,
@@ -6535,6 +6625,14 @@ export class GameScene extends Phaser.Scene {
       Math.abs(this.player.y) - (WORLD_SAFE_HALF_H - WORLD_WARN_BAND)
     );
     const hardCap = getHardEnemyCap(this.wave);
+
+    if (this.coopRole === 'guest') {
+      const shouldAlarm = outDist > 0 && this.mode === 'playing';
+      if (shouldAlarm !== this.guestAlarmPlaying) {
+        this.guestAlarmPlaying = shouldAlarm;
+        sound.alarm(shouldAlarm);
+      }
+    }
 
     if (outDist > 0) {
       const pulse = 0.5 + Math.sin(this.animT * 10) * 0.4;
