@@ -121,7 +121,7 @@ export class Enemy {
   public shielded = false;
   public paralyzeTimer = 0;
   private skillGcd = 1.1;
-  private stunTimer = 0;
+  public stunTimer = 0;
 
   // Phase 1/2: 异常状态与机制怪状态
   public shockTimer = 0;
@@ -129,6 +129,9 @@ export class Enemy {
   public shredMult = 1;
   public slowTimer = 0;
   public slowMult = 1;
+  public burnTimer = 0;
+  public burnDps = 0;
+  public burnTick = 0;
   public auraShielded = false;
   public fuseState: 'none' | 'arming' | 'exploded' = 'none';
   public fuseTimer = 0;
@@ -262,6 +265,11 @@ export class Enemy {
     this.slowTimer = Math.max(this.slowTimer, seconds);
   }
 
+  public applyBurn(seconds: number, dps: number): void {
+    this.burnTimer = Math.max(this.burnTimer, seconds);
+    this.burnDps = Math.max(this.burnDps, dps);
+  }
+
   public triggerBomberFuse(duration: number, isDeathFuse = false): void {
     if (this.type !== 'bomber' || this.fuseState !== 'none') return;
     this.fuseState = 'arming';
@@ -328,6 +336,17 @@ export class Enemy {
     this.dashRemaining = 0;
     this.windmillRemaining = 0;
     this.followUpVolleyCd = 0;
+  }
+
+  public getBossStateLabel(): string {
+    if (this.paralyzeTimer > 0) return '⚡ 瘫痪破防（易伤 +25%）';
+    if (this.shielded) {
+      const dr = this.bossTier === 'final' ? 60 : 50;
+      return `⛨ 护盾减伤 -${dr}%（击破信标破防）`;
+    }
+    if (this.stunTimer > 0) return '◎ 冲撞喘息（输出窗口）';
+    const baseDr = this.bossTier === 'final' ? 30 : 20;
+    return `${Math.ceil(this.hp)} / ${this.maxHp}（减伤 -${baseDr}%）`;
   }
 
   public syncHpMult(mult: number): void {
@@ -727,14 +746,25 @@ export class Enemy {
         g.strokeCircle(cx, cy, this.r + 22);
       }
 
-      // 冲撞红线预警（二阶段更快脉冲）
+      // 冲撞预警通道（严格对齐实际冲撞距离 = dashSpd * dashDur 与宽度）
       if (this.dashState === 'telegraph') {
         const pulse = 0.55 + Math.sin(animT * (this.phase === 2 ? 42 : 26)) * 0.35;
-        const lineLen = this.phase === 2 ? 440 : 340;
-        g.lineStyle(this.phase === 2 ? 8 : 6, 0xff1e42, pulse);
-        g.lineBetween(cx, cy, cx + this.dashDirX * lineLen, cy + this.dashDirY * lineLen);
-        g.lineStyle(2, 0xfef08a, pulse);
-        g.lineBetween(cx, cy, cx + this.dashDirX * lineLen, cy + this.dashDirY * lineLen);
+        const dashSpd = this.phase === 2 ? (isFinal ? 540 : 500) : 420;
+        const dashDur = this.phase === 2 ? 0.46 : 0.5;
+        const lineLen = dashSpd * dashDur;
+        const perpX = -this.dashDirY * (this.r * 0.9);
+        const perpY = this.dashDirX * (this.r * 0.9);
+        const endX = cx + this.dashDirX * lineLen;
+        const endY = cy + this.dashDirY * lineLen;
+        g.fillStyle(0xff1e42, 0.10 + pulse * 0.12);
+        g.fillTriangle(cx + perpX, cy + perpY, cx - perpX, cy - perpY, endX - perpX, endY - perpY);
+        g.fillTriangle(cx + perpX, cy + perpY, endX - perpX, endY - perpY, endX + perpX, endY + perpY);
+        g.lineStyle(2, 0xff1e42, pulse);
+        g.lineBetween(cx + perpX, cy + perpY, endX + perpX, endY + perpY);
+        g.lineBetween(cx - perpX, cy - perpY, endX - perpX, endY - perpY);
+        g.lineStyle(this.phase === 2 ? 5 : 4, 0xfef08a, pulse);
+        g.lineBetween(cx, cy, endX, endY);
+        g.strokeCircle(endX, endY, this.r * 0.9);
       }
 
       // 旋转能量环
@@ -767,10 +797,13 @@ export class Enemy {
         g.fillRoundedRect(cx - rx, cy - ry, rx * 2, ry * 1.9, (isFinal ? 26 : 20) * bk);
       }
 
-      // 瘫痪状态电火花提示
+      // 瘫痪状态 / 冲撞喘息破绽提示
       if (this.paralyzeTimer > 0) {
-        g.lineStyle(2.5, 0x38bdf8, 0.85);
+        g.lineStyle(3, 0x38bdf8, 0.9);
         g.strokeCircle(cx, cy, this.r + 24 + Math.sin(animT * 24) * 3);
+      } else if (this.stunTimer > 0) {
+        g.lineStyle(2.5, 0xfef08a, 0.72 + Math.sin(animT * 18) * 0.2);
+        g.strokeCircle(cx, cy, this.r + 18 + Math.sin(animT * 16) * 2);
       }
 
       // 头顶简短血条（屏幕顶部另有固定大血条 HUD）

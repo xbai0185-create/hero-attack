@@ -81,8 +81,8 @@ export class WeaponSystem {
   public slashes: SlashFx[] = [];
   public beams: BeamFx[] = [];
 
-  public reset(): void {
-    this.equipped = [{ defId: 'repulsor', tier: 1, cd: 0, angle: 0, kick: 0, x: 0, y: 0, modules: [] }];
+  public reset(startWeapon: WeaponId = 'repulsor'): void {
+    this.equipped = [{ defId: startWeapon, tier: 1, cd: 0, angle: 0, kick: 0, x: 0, y: 0, modules: [] }];
     this.moduleInventory = [];
     this.bullets = [];
     this.particles = [];

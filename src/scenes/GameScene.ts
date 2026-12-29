@@ -13,6 +13,7 @@ import { WeaponSystem } from '../objects/WeaponSystem';
 import type {
   BossTier,
   DifficultyDef,
+  ElementType,
   EnemyKind,
   EquippedWeapon,
   GameOverData,
@@ -39,6 +40,7 @@ import {
   MAX_MODULE_SLOTS,
   MODULE_DEFS
 } from '../utils/modules';
+import { applyHeroProfile, ELEMENT_META, ELEMENT_ORDER, HERO_PASSIVE_CONFIG } from '../utils/heroes';
 import {
   applyQualityMode,
   applyResponsiveCamera,
@@ -190,6 +192,9 @@ export class GameScene extends Phaser.Scene {
   private waveText!: Phaser.GameObjects.Text;
   private timerText!: Phaser.GameObjects.Text;
   private gearText!: Phaser.GameObjects.Text;
+  private edisHudText!: Phaser.GameObjects.Text;
+  private lastRightTapAt = 0;
+  private rightTouch: { active: boolean; id: number; sx: number; sy: number } = { active: false, id: -1, sx: 0, sy: 0 };
   private boundaryWarnText!: Phaser.GameObjects.Text;
   private bossHudTitle!: Phaser.GameObjects.Text;
   private bossHudStatus!: Phaser.GameObjects.Text;
@@ -299,6 +304,8 @@ export class GameScene extends Phaser.Scene {
   private trainHeroId = 'tech_genius';
   private trainWave = 10;
   private trainTier: WeaponTier = 1;
+  private trainWepFilter: 'all' | 'current_hero' | 'common' | 'exclusive' = 'all';
+  private trainWepPage = 0;
   private runBestRecord = false;
   private confirmResetRecord = false;
   private wave = 1;
@@ -471,8 +478,9 @@ export class GameScene extends Phaser.Scene {
     this.joystickG = this.add.graphics().setDepth(25);
 
     this.player = new Player();
+    const initialHero = applyHeroProfile(this.player, this.trainHeroId);
     this.weaponSys = new WeaponSystem();
-    this.weaponSys.reset();
+    this.weaponSys.reset(initialHero.startWeapon);
 
     if (this.coopRole === 'host') {
       coopNet.onMessage = (msg, senderId) => {
@@ -992,6 +1000,9 @@ export class GameScene extends Phaser.Scene {
     this.shText = this.add.text(226, 56, '20/20', { ...f, fontSize: '12px', color: UI_THEME.accentCyanHex }).setOrigin(1, 0.5).setDepth(22);
     this.lvText = this.add.text(32, 76, 'Lv.1', { ...f, fontSize: '12px', color: UI_THEME.accentYellowHex }).setOrigin(0, 0.5).setDepth(22);
     this.gearText = this.add.text(56, 102, '12', { ...f, fontSize: '18px', color: UI_THEME.accentYellowHex }).setOrigin(0, 0.5).setDepth(22);
+    this.edisHudText = this.add.text(32, 146, '', {
+      ...f, fontSize: '13px', color: UI_THEME.textPrimary, stroke: '#09090b', strokeThickness: 3
+    }).setOrigin(0, 0.5).setDepth(22).setVisible(false);
 
     // 顶部中央无框波次与大号倒计时
     this.waveText = this.add.text(GAME_WIDTH / 2, 32, '第 1 / 20 波', {
@@ -1074,6 +1085,18 @@ export class GameScene extends Phaser.Scene {
         if (this.mode === 'playing') this.openInventory('playing');
         else if (this.mode === 'inventory') this.closeInventory();
       });
+      kb.on('keydown-Q', () => {
+        if (this.mode !== 'playing' || this.player.characterId !== 'edis') return;
+        const nextEl = this.player.cycleElement();
+        const meta = ELEMENT_META[nextEl];
+        sound.unlock();
+        sound.pickup();
+        this.spawnText(this.player.x, this.player.y - 44, `切换元素：${meta.name}`, meta.hex, 15);
+      });
+      kb.on('keydown-E', () => {
+        if (this.mode !== 'playing' || this.player.characterId !== 'edis') return;
+        this.activateElementWheel();
+      });
       kb.on('keydown-T', () => {
         if (!this.training) return;
         if (this.mode === 'playing') this.openTrainingPanel();
@@ -1092,6 +1115,11 @@ export class GameScene extends Phaser.Scene {
 
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       if (this.mode !== 'playing') return;
+      // 触控设备：右半屏手势（伊迪斯双击切元素、向右滑动释放元素大轮盘）
+      if (this.isTouch && pointer.wasTouch && this.player.characterId === 'edis' && pointer.x >= this.scale.width * 0.5) {
+        this.rightTouch = { active: true, id: pointer.id, sx: pointer.x, sy: pointer.y };
+        return;
+      }
       // 触控设备：开启摇杆时由左半屏浮动 DOM 摇杆接管；关闭摇杆时改为以角色为中心点随手指移动
       if (this.isTouch && pointer.wasTouch) {
         if (this.settings.showJoystick) return;
@@ -1131,6 +1159,32 @@ export class GameScene extends Phaser.Scene {
       this.drag.dy = wp.y - this.drag.startY;
     });
     const onPointerEnd = (pointer: Phaser.Input.Pointer) => {
+      if (this.rightTouch.active && pointer.id === this.rightTouch.id) {
+        const dx = pointer.x - this.rightTouch.sx;
+        const dy = pointer.y - this.rightTouch.sy;
+        this.rightTouch.active = false;
+        this.rightTouch.id = -1;
+        if (dx > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+          this.activateElementWheel();
+        } else if (Math.hypot(dx, dy) < 28) {
+          const now = performance.now();
+          if (now - this.lastRightTapAt <= 320) {
+            this.lastRightTapAt = 0;
+            if (this.player.unlockedElements.length > 1) {
+              const nextEl = this.player.cycleElement();
+              const meta = ELEMENT_META[nextEl];
+              sound.unlock();
+              sound.pickup();
+              this.spawnText(this.player.x, this.player.y - 44, `切换元素：${meta.name}`, meta.hex, 15);
+            } else {
+              this.spawnText(this.player.x, this.player.y - 44, '升级后解锁更多元素', UI_THEME.textSecondary, 14);
+            }
+          } else {
+            this.lastRightTapAt = now;
+          }
+        }
+        return;
+      }
       if (this.touchFollow.active && pointer.id === this.touchFollow.pointerId) {
         this.touchFollow.active = false;
         this.touchFollow.pointerId = null;
@@ -1978,6 +2032,13 @@ export class GameScene extends Phaser.Scene {
         this.player.lifestealCd = 0.14;
       }
     }
+    if (!attackerRp && this.player.characterId === 'edis' && wepRef) {
+      const cfg = HERO_PASSIVE_CONFIG.edis;
+      const wepDef = WEAPON_DEFS[wepRef.defId];
+      const arcMult = wepRef.defId === 'arc' ? cfg.arcWeaponResonanceMult : 1;
+      const matchMult = wepDef.element === this.player.currentElement ? cfg.exclusiveMatchResonanceMult : 1;
+      this.gainEdisResonance(cfg.resonancePerHit * arcMult * matchMult);
+    }
 
     if (e.hp <= 0) {
       this.killsTotal += 1;
@@ -1991,7 +2052,7 @@ export class GameScene extends Phaser.Scene {
         // Phase 2 · Boss 奖励：每位玩家必掉 1 个随机武器模块存入各自模块库
         const dropModId = getRandomModuleId(this.wave, this.player.stats.luck);
         this.weaponSys.addModule(dropModId);
-        this.spawnText(e.x, e.y - e.r - 32, `获得模块：${MODULE_DEFS[dropModId].name}`, MODULE_DEFS[dropModId].hexColor, 18, true);
+        this.spawnText(e.x, e.y - e.r - 32, `击败 BOSS！获得模块：${MODULE_DEFS[dropModId].name}`, MODULE_DEFS[dropModId].hexColor, 18, true);
         for (const rp of this.remotePlayers) {
           rp.weaponSys.addModule(getRandomModuleId(this.wave, rp.stats.luck));
         }
@@ -2195,6 +2256,130 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  /** Phase 4 · 伊迪斯主动技能：元素大轮盘（需解锁至少 3 个元素后可用） */
+  private activateElementWheel(): void {
+    if (this.player.characterId !== 'edis') return;
+    const cfg = HERO_PASSIVE_CONFIG.edis;
+    if (this.player.unlockedElements.length < cfg.wheelMinElements) {
+      this.spawnText(
+        this.player.x, this.player.y - 48,
+        `需解锁 ${cfg.wheelMinElements} 个元素后启用元素大轮盘（当前 ${this.player.unlockedElements.length}/${cfg.wheelMinElements}）`,
+        UI_THEME.accentYellowHex, 15
+      );
+      return;
+    }
+    if (this.player.wheelTimer > 0 || this.player.wheelCd > 0) return;
+    this.player.wheelTimer = cfg.wheelDuration;
+    this.player.wheelCd = cfg.wheelCooldown;
+    this.player.wheelStepTimer = cfg.wheelSwitchInterval;
+    this.player.wheelElementGain = { fire: 0, ice: 0, lightning: 0, earth: 0 };
+    sound.unlock();
+    sound.boom();
+    this.spawnText(this.player.x, this.player.y - 52, '✦ 元素大轮盘启动！', ELEMENT_META[this.player.currentElement].hex, 19, true);
+    this.triggerElementBurst(this.player.currentElement, false, true);
+  }
+
+  /** Phase 4 · 伊迪斯被动：积累元素共鸣，满 100 自动触发对应元素爆发 */
+  private gainEdisResonance(rawAmount: number): void {
+    if (this.player.characterId !== 'edis' || rawAmount <= 0) return;
+    const cfg = HERO_PASSIVE_CONFIG.edis;
+    const mult = this.player.wheelTimer > 0 ? cfg.wheelResonanceMult : 1;
+    const gain = rawAmount * mult;
+    this.player.resonance += gain;
+    if (this.player.wheelTimer > 0) {
+      this.player.wheelElementGain[this.player.currentElement] += gain;
+    }
+    if (this.player.resonance >= cfg.resonanceMax) {
+      this.player.resonance -= cfg.resonanceMax;
+      this.triggerElementBurst(this.player.currentElement, false, false);
+    }
+  }
+
+  /** Phase 4 · 伊迪斯四元素爆发（共鸣爆发 / 大轮盘脉冲 / 终结强化法阵） */
+  private triggerElementBurst(el: ElementType, isEnhanced: boolean, isPulse: boolean): void {
+    const cfg = HERO_PASSIVE_CONFIG.edis;
+    const meta = ELEMENT_META[el];
+    const dmgScale = Math.max(0.25, 1 + this.player.stats.dmgPct / 100);
+    const basePower = Math.max(12, Math.round((24 + this.wave * 3.2) * dmgScale));
+    const dmgMult = isEnhanced ? cfg.wheelFinalDmgRatio : isPulse ? cfg.wheelPulseDmgRatio : 1;
+    const radiusMult = isEnhanced ? cfg.wheelFinalRadiusRatio : isPulse ? cfg.wheelPulseRadiusRatio : 1;
+
+    this.player.elementBurstFlash = 1;
+    this.player.elementBurstColor = meta.color;
+    this.addShake(isEnhanced ? this.shakeConfig.boom : this.shakeConfig.kill);
+
+    if (el === 'fire') {
+      const r = cfg.fireRadius * radiusMult;
+      const dmg = Math.round(basePower * cfg.fireDmgRatio * dmgMult);
+      const burnDps = Math.round(basePower * cfg.fireBurnDpsRatio * (isEnhanced ? 1.5 : 1));
+      sound.boom();
+      this.killRings.push({ x: this.player.x, y: this.player.y, rStart: 18, rEnd: r, life: 0.34, maxLife: 0.34, color: meta.color, lineW: isEnhanced ? 6 : 4, alpha: 0.85 });
+      this.weaponSys.spawnParticles(this.player.x, this.player.y, meta.color, isEnhanced ? 24 : 14, 240);
+      for (const e of this.enemies) {
+        if (e.hp <= 0 || e.spawnWarn > 0) continue;
+        if (Math.hypot(e.x - this.player.x, e.y - this.player.y) <= r + e.r) {
+          e.applyBurn(cfg.fireBurnSec, burnDps);
+          this.damageEnemy(e, dmg, isEnhanced, 0, 0, e.x, e.y, meta.color);
+        }
+      }
+    } else if (el === 'ice') {
+      const r = cfg.iceRadius * radiusMult;
+      const dmg = Math.round(basePower * cfg.iceDmgRatio * dmgMult);
+      sound.shield();
+      this.killRings.push({ x: this.player.x, y: this.player.y, rStart: 18, rEnd: r, life: 0.36, maxLife: 0.36, color: meta.color, lineW: isEnhanced ? 6 : 4, alpha: 0.85 });
+      this.weaponSys.spawnParticles(this.player.x, this.player.y, meta.color, isEnhanced ? 22 : 12, 220);
+      for (const e of this.enemies) {
+        if (e.hp <= 0 || e.spawnWarn > 0) continue;
+        if (Math.hypot(e.x - this.player.x, e.y - this.player.y) <= r + e.r) {
+          e.applySlow(cfg.iceSlowSec * (isEnhanced ? 1.4 : 1), cfg.iceSlowMult);
+          this.damageEnemy(e, dmg, isEnhanced, 0, 0, e.x, e.y, meta.color);
+        }
+      }
+    } else if (el === 'lightning') {
+      const maxTargets = isEnhanced ? cfg.lightningTargets + 4 : isPulse ? Math.max(3, cfg.lightningTargets - 1) : cfg.lightningTargets;
+      const dmg = Math.round(basePower * cfg.lightningDmgRatio * dmgMult);
+      const range = cfg.lightningRange * radiusMult;
+      sound.zap();
+      const candidates = this.enemies
+        .filter(e => e.hp > 0 && e.spawnWarn <= 0 && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= range + e.r)
+        .sort((a, b) => Math.hypot(a.x - this.player.x, a.y - this.player.y) - Math.hypot(b.x - this.player.x, b.y - this.player.y))
+        .slice(0, maxTargets);
+      let prevX = this.player.x;
+      let prevY = this.player.y;
+      for (const e of candidates) {
+        this.weaponSys.lightnings.push({ x1: prevX, y1: prevY, x2: e.x, y2: e.y, life: 0.22 });
+        e.applyShock(PHASE1_CONFIG.arc.shockDuration);
+        this.damageEnemy(e, dmg, isEnhanced, 0, 0, e.x, e.y, meta.color, { isLightning: true });
+        prevX = e.x;
+        prevY = e.y;
+      }
+    } else {
+      const r = cfg.earthRadius * radiusMult;
+      const dmg = Math.round(basePower * cfg.earthDmgRatio * dmgMult);
+      const kb = cfg.earthKnockback * (isEnhanced ? 1.35 : 1);
+      sound.boom();
+      this.killRings.push({ x: this.player.x, y: this.player.y, rStart: 18, rEnd: r, life: 0.34, maxLife: 0.34, color: meta.color, lineW: isEnhanced ? 6 : 4, alpha: 0.85 });
+      this.weaponSys.spawnParticles(this.player.x, this.player.y, meta.color, isEnhanced ? 24 : 14, 210);
+      for (const e of this.enemies) {
+        if (e.hp <= 0 || e.spawnWarn > 0) continue;
+        const dx = e.x - this.player.x;
+        const dy = e.y - this.player.y;
+        const d = Math.hypot(dx, dy);
+        if (d <= r + e.r) {
+          const nx = d > 0.001 ? dx / d : 1;
+          const ny = d > 0.001 ? dy / d : 0;
+          this.damageEnemy(e, dmg, isEnhanced, nx * kb, ny * kb, e.x, e.y, meta.color);
+        }
+      }
+    }
+
+    if (isEnhanced) {
+      this.spawnText(this.player.x, this.player.y - 54, `✦ 强化${meta.name}法阵爆发！`, meta.hex, 20, true);
+    } else if (!isPulse) {
+      this.spawnText(this.player.x, this.player.y - 46, `${meta.name}共鸣！`, meta.hex, 16, true);
+    }
+  }
+
   private damagePlayer(rawDmg: number): void {
     if (this.localDowned || this.player.invuln > 0) return;
     if (Math.random() * 100 < this.player.stats.dodge) {
@@ -2207,7 +2392,10 @@ export class GameScene extends Phaser.Scene {
     const armor = this.getEffectiveArmor();
     const reduce = armor >= 0 ? armor / (armor + 15) : -Math.abs(armor) / 15;
     let dmg = Math.max(1, Math.round(rawDmg * (1 - reduce)));
-    this.player.shieldRegenDelay = 4.2;
+    if (this.player.characterId === 'tech_genius' && this.player.stats.maxShield > 0 && this.player.stats.shield <= 0) {
+      dmg = Math.max(1, Math.round(dmg * HERO_PASSIVE_CONFIG.tech_genius.brokenShieldDmgTakenMult));
+    }
+    this.player.shieldRegenDelay = this.player.shieldRegenDelayCfg;
     this.player.invuln = 0.52;
     this.player.hurtFlash = FEEL_CONFIG.visual.playerFlashSec;
     this.player.squash = FEEL_CONFIG.visual.squashScale + 0.08;
@@ -2254,7 +2442,66 @@ export class GameScene extends Phaser.Scene {
       this.level += 1;
       this.pendingLevelUps += 1;
       this.nextXp = Math.round(this.nextXp * 1.38 + 8);
+      if (
+        this.player.characterId === 'edis' &&
+        HERO_PASSIVE_CONFIG.edis.elementUnlockLevels.includes(this.level) &&
+        this.player.unlockedElements.length < ELEMENT_ORDER.length
+      ) {
+        this.openElementUnlockModal();
+      }
     }
+  }
+
+  /** 伊迪斯升级选择新元素弹窗（Lv.2 / Lv.4 / Lv.6 各解锁 1 个） */
+  private openElementUnlockModal(): void {
+    const locked = ELEMENT_ORDER.filter(el => !this.player.unlockedElements.includes(el));
+    if (locked.length === 0) return;
+    const prevMode = this.mode;
+    this.mode = 'paused';
+    this.clearModal();
+    this.addModalPanel(220, 180, 840, 320, UI_THEME.accentPurple, 52);
+
+    const f = { fontFamily: UI_THEME.font, fontStyle: 'bold' };
+    const title = this.add.text(GAME_WIDTH / 2, 228, `✦ 元素觉醒 · 选择第 ${this.player.unlockedElements.length + 1} 个元素`, {
+      ...f, fontSize: '22px', color: UI_THEME.accentPurpleHex
+    }).setOrigin(0.5).setDepth(44);
+    const sub = this.add.text(GAME_WIDTH / 2, 266, `解锁 3 个元素后，主动技「元素大轮盘」[E/右滑] 同步开放`, {
+      ...f, fontSize: '13px', color: UI_THEME.textSecondary
+    }).setOrigin(0.5).setDepth(44);
+    this.modalObjects.push(title, sub);
+
+    const descMap: Record<ElementType, string> = {
+      fire: '范围爆发 + 灼烧持续掉血',
+      ice: '冰霜冲击波 + 减速控场',
+      lightning: '连锁闪电 + 感电易伤',
+      earth: '地面震荡 + 强力击退'
+    };
+    const gap = 220;
+    const startX = GAME_WIDTH / 2 - ((locked.length - 1) * gap) / 2;
+    locked.forEach((el, idx) => {
+      const meta = ELEMENT_META[el];
+      const bx = startX + idx * gap;
+      const btn = createIndustrialButton(
+        this, bx, 355, 196, 86,
+        `${meta.name}元素`, 'info',
+        () => {
+          this.player.unlockElement(el);
+          sound.unlock();
+          sound.buy();
+          this.clearModal();
+          this.mode = prevMode === 'paused' ? 'playing' : prevMode;
+          this.spawnText(this.player.x, this.player.y - 52, `觉醒新元素：${meta.name}！`, meta.hex, 20, true);
+          if (this.player.unlockedElements.length === HERO_PASSIVE_CONFIG.edis.wheelMinElements) {
+            this.spawnText(this.player.x, this.player.y - 80, '✦ 主动技「元素大轮盘」已解锁！[E/右滑]', UI_THEME.accentCyanHex, 18, true);
+          }
+        },
+        { fontSize: 18, depth: 45 }
+      );
+      const dt = this.add.text(bx, 418, descMap[el], {
+        ...f, fontSize: '12px', color: meta.hex
+      }).setOrigin(0.5).setDepth(44);
+      this.modalObjects.push(btn.container, dt);
+    });
   }
 
   private hitBossPylon(p: BossPylon, dmg: number): void {
@@ -2607,13 +2854,17 @@ export class GameScene extends Phaser.Scene {
     if (delta.luck) s.luck += delta.luck;
   }
 
-  private rollShopOfferFor(luck: number, equipped: EquippedWeapon[], allowModule = true): ShopOffer {
+  private rollShopOfferFor(luck: number, equipped: EquippedWeapon[], allowModule = true, heroId?: string): ShopOffer {
     if (allowModule && Math.random() < 0.32) {
       const moduleId = getRandomModuleId(this.wave, luck);
       const price = getModuleShopPrice(moduleId, this.wave);
       return { kind: 'module', moduleId, price, locked: false, bought: false };
     }
-    const ids = Object.keys(WEAPON_DEFS) as WeaponId[];
+    const targetHeroId = heroId ?? this.player.characterId;
+    const ids = (Object.keys(WEAPON_DEFS) as WeaponId[]).filter(id => {
+      const ex = WEAPON_DEFS[id].exclusiveHero;
+      return !ex || ex === targetHeroId;
+    });
     let defId: WeaponId;
     if (equipped.length > 0 && Math.random() < 0.35) {
       const ownedTags = new Set(equipped.flatMap(w => WEAPON_DEFS[w.defId].tags));
@@ -3451,6 +3702,40 @@ export class GameScene extends Phaser.Scene {
       this.player.hurtFlash = Math.max(0, this.player.hurtFlash - dt);
     } else {
       this.player.update(moveDt, mx, my);
+      // Phase 4 · 伊迪斯：元素大轮盘持续轮转、冲击与终结强化爆发
+      if (this.player.characterId === 'edis' && this.player.wheelTimer > 0) {
+        const cfg = HERO_PASSIVE_CONFIG.edis;
+        this.player.wheelTimer = Math.max(0, this.player.wheelTimer - dt);
+        this.player.wheelStepTimer -= dt;
+        if (this.player.wheelTimer > 0 && this.player.wheelStepTimer <= 0) {
+          this.player.wheelStepTimer = cfg.wheelSwitchInterval;
+          const nextEl = this.player.cycleElement();
+          this.triggerElementBurst(nextEl, false, true);
+        }
+        if (this.player.wheelTimer <= 0) {
+          let bestEl: ElementType = this.player.currentElement;
+          let bestVal = -1;
+          for (const el of ELEMENT_ORDER) {
+            const v = this.player.wheelElementGain[el];
+            if (v > bestVal) {
+              bestVal = v;
+              bestEl = el;
+            }
+          }
+          this.triggerElementBurst(bestEl, true, false);
+        }
+      }
+      // Phase 4 · 伊迪斯火元素灼烧 DoT 结算
+      for (const e of this.enemies) {
+        if (e.hp <= 0 || e.burnTimer <= 0) continue;
+        e.burnTimer = Math.max(0, e.burnTimer - dt);
+        e.burnTick += dt;
+        if (e.burnTick >= 0.5) {
+          e.burnTick -= 0.5;
+          const bDmg = Math.max(1, Math.round(e.burnDps * 0.5));
+          this.damageEnemy(e, bDmg, false, 0, 0, e.x, e.y, ELEMENT_META.fire.color);
+        }
+      }
     }
 
     // 相机平滑跟随玩家
@@ -3999,13 +4284,20 @@ export class GameScene extends Phaser.Scene {
         }
       }
 
-      const localAtkMult = atkMult * (isDrone && (w.overdriveTimer ?? 0) > 0 ? PHASE1_CONFIG.drone.overdriveAtkMult : 1);
+      const heroId = actor.isHost ? this.trainHeroId : undefined;
+      const techHeroBonus = heroId === 'tech_genius' && (isDrone || def.tags.includes('科技'))
+        ? (1 + HERO_PASSIVE_CONFIG.tech_genius.techAtkSpdBonus)
+        : 1;
+      const localAtkMult = atkMult * techHeroBonus * (isDrone && (w.overdriveTimer ?? 0) > 0 ? PHASE1_CONFIG.drone.overdriveAtkMult : 1);
       w.cd = (def.cooldown / localAtkMult) * overloadCdMult;
       w.kick = isOverloaded ? 1.4 : 1;
 
       const isCrit = Math.random() * 100 < actor.stats.crit;
       const staffMult = def.isStaff && !actor.isMage ? 0.6 : 1;
-      let dmg = Math.max(1, Math.round(def.baseDmg * TIER_MULT[w.tier] * dmgMult * staffMult * (isCrit ? 1.85 : 1)));
+      const edisTeslaMult = actor.isHost && heroId === 'edis' && w.defId === 'tesla_coil' && this.player.currentElement === 'lightning'
+        ? HERO_PASSIVE_CONFIG.edis.teslaLightningDmgMult
+        : 1;
+      let dmg = Math.max(1, Math.round(def.baseDmg * TIER_MULT[w.tier] * dmgMult * staffMult * edisTeslaMult * (isCrit ? 1.85 : 1)));
 
       if (isOverloaded) {
         dmg = Math.round(dmg * MODULE_DEFS.mod_overload.balanceConfig.dmgMult);
@@ -4912,26 +5204,7 @@ export class GameScene extends Phaser.Scene {
 
   private applyTrainingHero(heroId: string): void {
     this.trainHeroId = heroId;
-    const base = { ...INITIAL_PLAYER_STATS };
-    if (heroId === 'arc_guard') {
-      base.maxHp = 95;
-      base.maxShield = 35;
-      base.armor = 8;
-      base.dmgPct = 5;
-      base.atkSpd = 0;
-    } else if (heroId === 'storm_core') {
-      base.maxHp = 60;
-      base.maxShield = 25;
-      base.crit = 20;
-      base.luck = 20;
-      base.harvesting = 12;
-      base.atkSpd = 15;
-    }
-    this.player.stats = {
-      ...base,
-      hp: base.maxHp,
-      shield: base.maxShield
-    };
+    applyHeroProfile(this.player, heroId);
   }
 
   private openTrainingPanel(): void {
@@ -5021,48 +5294,28 @@ export class GameScene extends Phaser.Scene {
       this.modalObjects.push(btn.container);
     });
 
-    // 3. 直接购买/装配武器（I–X 阶）
-    const wepLbl = this.add.text(184, 356, `3. 直接购买武器（当前阶位：${TIER_NAMES[this.trainTier]} 阶）`, { ...f, fontSize: '14px', color: UI_THEME.textSecondary }).setOrigin(0, 0.5).setDepth(42);
+    // 3. 直接购买/装配武器（独立武器库界面，支持分类筛选与分页）
+    const totalWepCount = Object.keys(WEAPON_DEFS).length;
+    const wepLbl = this.add.text(184, 366, `3. 直接购买武器（当前阶位：${TIER_NAMES[this.trainTier]} 阶 · 已装配 ${this.weaponSys.equipped.length}/${MAX_WEAPONS}）`, { ...f, fontSize: '14px', color: UI_THEME.textSecondary }).setOrigin(0, 0.5).setDepth(42);
     this.modalObjects.push(wepLbl);
-    const allTiers: WeaponTier[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-    allTiers.forEach((t, i) => {
-      const active = this.trainTier === t;
-      const btn = createIndustrialButton(
-        this, 616 + i * 50, 356, 44, 30,
-        `${TIER_NAMES[t]}`,
-        active ? (t >= 9 ? 'danger' : t >= 6 ? 'warning' : 'info') : 'ghost',
-        () => {
-          this.trainTier = t;
-          sound.unlock(); sound.pickup();
-          this.openTrainingPanel();
-        },
-        { fontSize: 11, selected: active, depth: 43 }
-      );
-      this.modalObjects.push(btn.container);
-    });
 
-    const weaponIds = Object.keys(WEAPON_DEFS) as WeaponId[];
-    weaponIds.forEach((id, i) => {
-      const def = WEAPON_DEFS[id];
-      const col = i % 6;
-      const row = Math.floor(i / 6);
-      const bx = 250 + col * 154;
-      const by = 398 + row * 50;
-      const btn = createIndustrialButton(this, bx, by, 144, 42, `${def.name} ${TIER_NAMES[this.trainTier]}`, 'secondary', () => {
-        sound.unlock(); sound.buy();
-        const item = { defId: id, tier: this.trainTier, cd: 0, angle: 0, kick: 0, x: this.player.x, y: this.player.y };
-        if (this.weaponSys.equipped.length < MAX_WEAPONS) {
-          this.weaponSys.equipped.push(item);
-        } else {
-          this.weaponSys.equipped[this.weaponSys.equipped.length - 1] = item;
-        }
-        this.spawnText(this.player.x, this.player.y - 42, `已装配：${def.name} ${TIER_NAMES[this.trainTier]}`, UI_THEME.accentYellowHex, 15);
-      }, { fontSize: 13, depth: 43 });
-      this.modalObjects.push(btn.container);
-    });
+    const openWepBtn = createIndustrialButton(
+      this, 366, 420, 364, 52,
+      `打开武器库 · 直接购买 (共 ${totalWepCount} 把) →`,
+      'primary',
+      () => {
+        sound.unlock(); sound.pickup();
+        this.openTrainingWeaponPanel();
+      },
+      { fontSize: 15, depth: 43 }
+    );
+    const wepTip = this.add.text(572, 420, '支持 I–X 阶选择、英雄专属筛选与翻页浏览', {
+      fontFamily: UI_THEME.font, fontSize: '13px', color: UI_THEME.textMuted
+    }).setOrigin(0, 0.5).setDepth(42);
+    this.modalObjects.push(openWepBtn.container, wepTip);
 
     // 4. 升级强化与 Boss 测试快捷工具
-    const utilLbl = this.add.text(184, 502, '4. 强化与调试快捷操作', { ...f, fontSize: '14px', color: UI_THEME.textSecondary }).setOrigin(0, 0.5).setDepth(42);
+    const utilLbl = this.add.text(184, 492, '4. 强化与调试快捷操作', { ...f, fontSize: '14px', color: UI_THEME.textSecondary }).setOrigin(0, 0.5).setDepth(42);
     this.modalObjects.push(utilLbl);
     const utils: Array<[string, 'primary' | 'secondary' | 'warning' | 'danger', () => void]> = [
       ['+1 级强化', 'primary', () => {
@@ -5091,17 +5344,184 @@ export class GameScene extends Phaser.Scene {
       }]
     ];
     utils.forEach(([lbl, variant, fn], i) => {
-      const btn = createIndustrialButton(this, 276 + i * 212, 550, 192, 46, lbl, variant, () => {
+      const btn = createIndustrialButton(this, 276 + i * 212, 542, 192, 46, lbl, variant, () => {
         sound.unlock();
         fn();
       }, { fontSize: 14, depth: 43 });
       this.modalObjects.push(btn.container);
     });
 
-    const tip = this.add.text(GAME_WIDTH / 2, 594, '提示：训练模式初始 99999 齿轮，可随时按 B 查看背包 / 合成武器，按 T 打开或关闭训练台。', {
+    const tip = this.add.text(GAME_WIDTH / 2, 600, '提示：训练模式初始 99999 齿轮，可随时按 B 查看背包 / 合成武器，按 T 打开或关闭训练台。', {
       fontFamily: UI_THEME.font, fontSize: '12px', color: UI_THEME.textMuted
     }).setOrigin(0.5).setDepth(42);
     this.modalObjects.push(tip);
+  }
+
+  /** 训练模式独立武器库界面：支持阶位切换、分类筛选与分页，避免武器增多后拥挤 */
+  private openTrainingWeaponPanel(): void {
+    this.mode = 'training';
+    this.clearModal();
+    this.addModalPanel(90, 54, 1100, 612, UI_THEME.accentOrange, 50);
+
+    const f = { fontFamily: UI_THEME.font, fontStyle: 'bold' };
+    const activeHero = HERO_POOL.find(h => h.id === this.trainHeroId) ?? HERO_POOL[0];
+    const title = this.add.text(124, 84, `训练武器库 · 直接装配（当前英雄：${activeHero.name}）`, {
+      ...f, fontSize: '19px', color: UI_THEME.accentOrangeHex
+    }).setOrigin(0, 0.5).setDepth(42);
+
+    const backBtn = createIndustrialButton(this, 962, 84, 128, 34, '← 返回训练台', 'secondary', () => {
+      sound.unlock(); sound.pickup();
+      this.openTrainingPanel();
+    }, { fontSize: 13, depth: 43 });
+    const closeBtn = createIndustrialButton(this, 1098, 84, 104, 34, '关闭 (T)', 'ghost', () => {
+      this.clearModal();
+      this.mode = 'playing';
+    }, { fontSize: 13, depth: 43 });
+    this.modalObjects.push(title, backBtn.container, closeBtn.container);
+
+    // 阶位选择行（I–X）
+    const tierLbl = this.add.text(124, 130, `装配阶位：${TIER_NAMES[this.trainTier]} 阶`, {
+      ...f, fontSize: '14px', color: UI_THEME.textSecondary
+    }).setOrigin(0, 0.5).setDepth(42);
+    this.modalObjects.push(tierLbl);
+
+    const allTiers: WeaponTier[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    allTiers.forEach((t, i) => {
+      const active = this.trainTier === t;
+      const btn = createIndustrialButton(
+        this, 294 + i * 58, 130, 50, 32,
+        `${TIER_NAMES[t]}`,
+        active ? (t >= 9 ? 'danger' : t >= 6 ? 'warning' : 'info') : 'ghost',
+        () => {
+          this.trainTier = t;
+          sound.unlock(); sound.pickup();
+          this.openTrainingWeaponPanel();
+        },
+        { fontSize: 12, selected: active, depth: 43 }
+      );
+      this.modalObjects.push(btn.container);
+    });
+
+    // 分类筛选行
+    const allIds = Object.keys(WEAPON_DEFS) as WeaponId[];
+    const usableIds = allIds.filter(id => !WEAPON_DEFS[id].exclusiveHero || WEAPON_DEFS[id].exclusiveHero === this.trainHeroId);
+    const commonIds = allIds.filter(id => !WEAPON_DEFS[id].exclusiveHero);
+    const exclusiveIds = allIds.filter(id => Boolean(WEAPON_DEFS[id].exclusiveHero));
+
+    const filterDefs: Array<{ id: 'all' | 'current_hero' | 'common' | 'exclusive'; label: string; ids: WeaponId[] }> = [
+      { id: 'all', label: `全部 (${allIds.length})`, ids: allIds },
+      { id: 'current_hero', label: `当前英雄可用 (${usableIds.length})`, ids: usableIds },
+      { id: 'common', label: `通用武器 (${commonIds.length})`, ids: commonIds },
+      { id: 'exclusive', label: `专属武器 (${exclusiveIds.length})`, ids: exclusiveIds }
+    ];
+
+    filterDefs.forEach((fd, i) => {
+      const active = this.trainWepFilter === fd.id;
+      const btn = createIndustrialButton(
+        this, 206 + i * 176, 178, 164, 34,
+        fd.label,
+        active ? 'info' : 'secondary',
+        () => {
+          this.trainWepFilter = fd.id;
+          this.trainWepPage = 0;
+          sound.unlock(); sound.pickup();
+          this.openTrainingWeaponPanel();
+        },
+        { fontSize: 12, selected: active, depth: 43 }
+      );
+      this.modalObjects.push(btn.container);
+    });
+
+    // 分页武器网格（5 列 × 4 行 = 20 把/页）
+    const activeFilter = filterDefs.find(fd => fd.id === this.trainWepFilter) ?? filterDefs[0];
+    const filteredIds = activeFilter.ids;
+    const cols = 5;
+    const rows = 4;
+    const pageSize = cols * rows;
+    const totalPages = Math.max(1, Math.ceil(filteredIds.length / pageSize));
+    this.trainWepPage = Phaser.Math.Clamp(this.trainWepPage, 0, totalPages - 1);
+    const startIdx = this.trainWepPage * pageSize;
+    const pageIds = filteredIds.slice(startIdx, startIdx + pageSize);
+
+    const gridStartX = 224;
+    const gridStartY = 250;
+    const cardW = 196;
+    const cardH = 74;
+    const gapX = 208;
+    const gapY = 86;
+
+    pageIds.forEach((id, idx) => {
+      const def = WEAPON_DEFS[id];
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const cx = gridStartX + col * gapX;
+      const cy = gridStartY + row * gapY;
+
+      const exHero = def.exclusiveHero ? HERO_POOL.find(h => h.id === def.exclusiveHero) : undefined;
+      const btn = createIndustrialButton(
+        this, cx, cy, cardW, cardH,
+        '',
+        exHero ? 'warning' : 'secondary',
+        () => {
+          sound.unlock(); sound.buy();
+          const item = { defId: id, tier: this.trainTier, cd: 0, angle: 0, kick: 0, x: this.player.x, y: this.player.y };
+          if (this.weaponSys.equipped.length < MAX_WEAPONS) {
+            this.weaponSys.equipped.push(item);
+          } else {
+            this.weaponSys.equipped[this.weaponSys.equipped.length - 1] = item;
+          }
+          this.spawnText(this.player.x, this.player.y - 42, `已装配：${def.name} ${TIER_NAMES[this.trainTier]}`, UI_THEME.accentYellowHex, 15);
+          this.openTrainingWeaponPanel();
+        },
+        { fontSize: 13, depth: 43 }
+      );
+      this.modalObjects.push(btn.container);
+
+      const nameTxt = this.add.text(cx, cy - 11, `${def.name} ${TIER_NAMES[this.trainTier]}`, {
+        ...f, fontSize: '14px', color: UI_THEME.textPrimary
+      }).setOrigin(0.5).setDepth(44);
+      const typeLabel = def.isStaff ? '法杖' : def.melee ? '近战' : '远程';
+      const subStr = exHero ? `专属 · ${exHero.name}` : `通用 · ${typeLabel}`;
+      const subColor = exHero ? exHero.accentHex : UI_THEME.textSecondary;
+      const subTxt = this.add.text(cx, cy + 15, subStr, {
+        fontFamily: UI_THEME.font, fontSize: '11px', color: subColor
+      }).setOrigin(0.5).setDepth(44);
+      this.modalObjects.push(nameTxt, subTxt);
+    });
+
+    if (pageIds.length === 0) {
+      const emptyTxt = this.add.text(GAME_WIDTH / 2, 380, '当前筛选条件下暂无武器', {
+        fontFamily: UI_THEME.font, fontSize: '15px', color: UI_THEME.textMuted
+      }).setOrigin(0.5).setDepth(42);
+      this.modalObjects.push(emptyTxt);
+    }
+
+    // 底部状态与翻页栏
+    const equippedNames = this.weaponSys.equipped.map(w => WEAPON_DEFS[w.defId]?.name ?? w.defId).join(' / ');
+    const eqTxt = this.add.text(124, 622, `已装配 (${this.weaponSys.equipped.length}/${MAX_WEAPONS})：${equippedNames || '无'}`, {
+      fontFamily: UI_THEME.font, fontSize: '12px', color: UI_THEME.textSecondary
+    }).setOrigin(0, 0.5).setDepth(42);
+    this.modalObjects.push(eqTxt);
+
+    const prevBtn = createIndustrialButton(this, 876, 622, 108, 36, '← 上一页', this.trainWepPage > 0 ? 'secondary' : 'ghost', () => {
+      if (this.trainWepPage <= 0) return;
+      this.trainWepPage -= 1;
+      sound.unlock(); sound.pickup();
+      this.openTrainingWeaponPanel();
+    }, { fontSize: 13, depth: 43 });
+
+    const pageTxt = this.add.text(984, 622, `${this.trainWepPage + 1} / ${totalPages}`, {
+      ...f, fontSize: '14px', color: UI_THEME.textPrimary
+    }).setOrigin(0.5).setDepth(42);
+
+    const nextBtn = createIndustrialButton(this, 1092, 622, 108, 36, '下一页 →', this.trainWepPage < totalPages - 1 ? 'secondary' : 'ghost', () => {
+      if (this.trainWepPage >= totalPages - 1) return;
+      this.trainWepPage += 1;
+      sound.unlock(); sound.pickup();
+      this.openTrainingWeaponPanel();
+    }, { fontSize: 13, depth: 43 });
+
+    this.modalObjects.push(prevBtn.container, pageTxt, nextBtn.container);
   }
 
   /** 道具/武器/模块高清详情弹窗（按实测文本高度自动排版，杜绝重叠） */
@@ -7108,6 +7528,25 @@ export class GameScene extends Phaser.Scene {
     this.timerText.setText(this.training ? '∞' : String(secs));
     this.timerText.setColor(!this.training && secs <= 5 ? UI_THEME.accentRedHex : UI_THEME.textPrimary);
     this.gearText.setText(`${this.gears}`);
+    if (this.player.characterId === 'edis') {
+      const em = ELEMENT_META[this.player.currentElement];
+      const pct = Math.min(100, Math.floor(this.player.resonance));
+      const cnt = this.player.unlockedElements.length;
+      const minNeed = HERO_PASSIVE_CONFIG.edis.wheelMinElements;
+      const wheelStr = cnt < minNeed
+        ? `轮盘(${cnt}/${minNeed}元素解锁)`
+        : this.player.wheelTimer > 0
+          ? `轮盘 ${this.player.wheelTimer.toFixed(1)}s`
+          : this.player.wheelCd > 0
+            ? `轮盘冷却 ${Math.ceil(this.player.wheelCd)}s`
+            : '[E/右滑] 轮盘就绪';
+      const swHint = cnt > 1 ? '[Q/右双击]切元素' : '升级解锁新元素';
+      this.edisHudText.setText(`${em.name}(${cnt}/4) 共鸣${pct}% · ${swHint} · ${wheelStr}`);
+      this.edisHudText.setColor(em.hex);
+      this.edisHudText.setVisible(true);
+    } else {
+      this.edisHudText.setVisible(false);
+    }
 
     // 毒圈边界不显示明显文字/弹窗/边框警示，仅靠绿色云团毒圈与真实掉血反馈
     this.boundaryWarnText.setAlpha(0);

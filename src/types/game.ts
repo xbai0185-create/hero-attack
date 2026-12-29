@@ -11,7 +11,11 @@ export type WeaponId =
   | 'cryo_beam'
   | 'tesla_coil'
   | 'frost_nova'
-  | 'laser';
+  | 'laser'
+  | 'fire_orb'
+  | 'frost_shard'
+  | 'storm_bolt'
+  | 'terra_spike';
 export type WeaponTag = '科技' | '雷电' | '震荡' | '爆破' | '穿透' | '极寒';
 export type WeaponTier = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
 export type EnemyKind = 'chaser' | 'dasher' | 'tank' | 'shooter' | 'bomber' | 'shielder' | 'boss';
@@ -49,6 +53,8 @@ export interface BossChapterDef {
   unlocked: boolean;
 }
 
+export type ElementType = 'fire' | 'ice' | 'lightning' | 'earth';
+
 export interface HeroDef {
   id: string;
   name: string;
@@ -59,6 +65,21 @@ export interface HeroDef {
   desc: string;
   accentHex: string;
   isMage?: boolean;
+  startWeapon: WeaponId;
+  shopTags?: WeaponTag[];
+  stats: PlayerStats;
+  passiveName: string;
+  passiveDesc: string;
+  activeSkillName?: string;
+  activeSkillDesc?: string;
+  weaknessName: string;
+  weaknessDesc: string;
+  buildHint: string;
+  colors: {
+    body: number;
+    boot: number;
+    visor: number;
+  };
 }
 
 export interface GameSettings {
@@ -135,6 +156,10 @@ export interface WeaponDef {
   isStaff?: boolean;
   drone?: boolean;
   reactiveShield?: boolean;
+  /** 仅限特定英雄在商店/掉落中出现的专属武器 */
+  exclusiveHero?: string;
+  /** 元素属性（用于与伊迪斯元素共鸣联动） */
+  element?: ElementType;
 }
 
 export type ModuleId =
