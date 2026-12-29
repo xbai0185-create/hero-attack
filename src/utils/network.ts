@@ -193,6 +193,7 @@ export interface NetStatePacket {
   shopTimer?: number;
   wave: number;
   waveTime: number;
+  enemyCount?: number;
   gears: number;
   xp: number;
   nextXp: number;
@@ -254,6 +255,11 @@ export type NetMessage =
   | { type: 'shop_refresh'; id: string; reqId: string }
   | { type: 'shop_lock'; id: string; reqId: string; slot: number }
   | { type: 'shop_ready'; id: string; reqId: string; ready: boolean }
+  | { type: 'shop_merge'; id: string; reqId: string; slot: number }
+  | { type: 'shop_sell'; id: string; reqId: string; slot: number }
+  | { type: 'module_equip'; id: string; reqId: string; weaponIdx: number; inventoryIdx: number; replaceSlotIdx?: number }
+  | { type: 'module_unequip'; id: string; reqId: string; weaponIdx: number; slotIdx: number }
+  | { type: 'module_salvage'; id: string; reqId: string; inventoryIdx: number }
   | RemoteInputPacket
   | NetStatePacket;
 
@@ -263,7 +269,12 @@ export type GuestActionMessage =
   | { type: 'shop_buy'; reqId: string; slot: number }
   | { type: 'shop_refresh'; reqId: string }
   | { type: 'shop_lock'; reqId: string; slot: number }
-  | { type: 'shop_ready'; reqId: string; ready: boolean };
+  | { type: 'shop_ready'; reqId: string; ready: boolean }
+  | { type: 'shop_merge'; reqId: string; slot: number }
+  | { type: 'shop_sell'; reqId: string; slot: number }
+  | { type: 'module_equip'; reqId: string; weaponIdx: number; inventoryIdx: number; replaceSlotIdx?: number }
+  | { type: 'module_unequip'; reqId: string; weaponIdx: number; slotIdx: number }
+  | { type: 'module_salvage'; reqId: string; inventoryIdx: number };
 
 export const PROTOCOL_VERSION = 2;
 export const MAX_ROOM_PLAYERS = 4;
@@ -378,6 +389,21 @@ function parseNetMessage(raw: unknown): NetMessage | null {
       return raw as unknown as NetMessage;
     case 'shop_ready':
       if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.ready !== 'boolean') return null;
+      return raw as unknown as NetMessage;
+    case 'shop_merge':
+      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.slot !== 'number') return null;
+      return raw as unknown as NetMessage;
+    case 'shop_sell':
+      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.slot !== 'number') return null;
+      return raw as unknown as NetMessage;
+    case 'module_equip':
+      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.weaponIdx !== 'number' || typeof raw.inventoryIdx !== 'number') return null;
+      return raw as unknown as NetMessage;
+    case 'module_unequip':
+      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.weaponIdx !== 'number' || typeof raw.slotIdx !== 'number') return null;
+      return raw as unknown as NetMessage;
+    case 'module_salvage':
+      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.inventoryIdx !== 'number') return null;
       return raw as unknown as NetMessage;
     default:
       return null;

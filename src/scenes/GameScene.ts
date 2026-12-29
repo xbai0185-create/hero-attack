@@ -554,8 +554,8 @@ export class GameScene extends Phaser.Scene {
               rc: this.rerollCost,
               sr: this.guestShopReady,
               so: this.shopOffers.map(o => o ? `${o.kind}:${o.defId ?? o.moduleId ?? ''}:${o.tier ?? 0}:${o.price}:${o.bought ? 1 : 0}:${o.locked ? 1 : 0}` : 'null'),
-              eq: this.weaponSys.equipped.map(w => `${w.defId}:${w.tier}`),
-              mi: this.weaponSys.moduleInventory.length
+              eq: this.weaponSys.equipped.map(w => `${w.defId}:${w.tier}:${(w.modules ?? []).join(',')}`),
+              mi: this.weaponSys.moduleInventory.join(',')
             });
             if (this.mode === 'inventory' && (this.returnMode === 'shop' || this.returnMode === 'levelup')) {
               // 客机在整备阶段查看背包时，不强制踢回商店；记录最新键供返回后同步
@@ -1415,10 +1415,15 @@ export class GameScene extends Phaser.Scene {
     const isLightning = Boolean(opts?.isLightning);
     const chainDepth = opts?.chainDepth ?? 0;
     const wepRef = opts?.weaponRef;
+    const attackerId = opts?.attackerId ?? 'host';
+    const attackerRp = attackerId !== 'host'
+      ? this.remotePlayers.find(p => p.id === attackerId)
+      : undefined;
+    const attackerWs = attackerRp ? attackerRp.weaponSys : this.weaponSys;
     const wasShieldProtected = e.type !== 'boss' && (e.auraShielded || e.type === 'shielder');
     const actualDmg = e.applyHit(rawDmg, knockX, knockY, { isLightning });
     if (actualDmg > 0) {
-      this.addEnemyThreat(e, opts?.attackerId ?? 'host', actualDmg);
+      this.addEnemyThreat(e, attackerId, actualDmg);
     }
 
     // Phase 2 · 极寒减速阀：命中减速（Boss 抗性已在 Enemy.applySlow 内生效）
@@ -1457,11 +1462,11 @@ export class GameScene extends Phaser.Scene {
           }
           if (!next) break;
           visited.add(next);
-          this.weaponSys.lightnings.push({ x1: currX, y1: currY, x2: next.x, y2: next.y, life: 0.14 });
+          attackerWs.lightnings.push({ x1: currX, y1: currY, x2: next.x, y2: next.y, life: 0.14 });
           next.applyShock(modCfg.shockDuration);
           this.damageEnemy(
             next, modArcDmg, false, 0, 0, next.x, next.y, UI_THEME.accentYellow,
-            { isLightning: true, chainDepth: chainDepth + 1 }
+            { isLightning: true, chainDepth: chainDepth + 1, attackerId }
           );
           currX = next.x;
           currY = next.y;
@@ -1471,7 +1476,7 @@ export class GameScene extends Phaser.Scene {
     }
 
     const ang = knockX !== 0 || knockY !== 0 ? Math.atan2(knockY, knockX) : null;
-    this.weaponSys.spawnParticles(
+    attackerWs.spawnParticles(
       hitX, hitY,
       isCrit ? UI_THEME.accentYellow : sparkColor,
       isCrit ? FEEL_CONFIG.particles.critCount : FEEL_CONFIG.particles.hitCount,
@@ -1480,14 +1485,16 @@ export class GameScene extends Phaser.Scene {
       1.5
     );
 
-    if (isCrit) {
-      sound.crit();
-      this.addShake(this.shakeConfig.crit);
-      this.triggerHitStop(FEEL_CONFIG.hitStop.critMs);
-    } else {
-      sound.hit();
-      this.addShake(this.shakeConfig.hit);
-      this.triggerHitStop(FEEL_CONFIG.hitStop.hitMs);
+    if (!attackerRp) {
+      if (isCrit) {
+        sound.crit();
+        this.addShake(this.shakeConfig.crit);
+        this.triggerHitStop(FEEL_CONFIG.hitStop.critMs);
+      } else {
+        sound.hit();
+        this.addShake(this.shakeConfig.hit);
+        this.triggerHitStop(FEEL_CONFIG.hitStop.hitMs);
+      }
     }
 
     const dmgColor = e.type === 'boss' && e.shielded
@@ -1509,7 +1516,13 @@ export class GameScene extends Phaser.Scene {
       isCrit
     );
 
-    if (this.player.stats.lifesteal > 0 && this.player.lifestealCd <= 0 && this.player.stats.hp < this.player.stats.maxHp) {
+    if (attackerRp) {
+      if (attackerRp.stats.lifesteal > 0 && attackerRp.hp < attackerRp.maxHp) {
+        if (Math.random() * 100 < attackerRp.stats.lifesteal) {
+          attackerRp.hp = Math.min(attackerRp.maxHp, attackerRp.hp + 1);
+        }
+      }
+    } else if (this.player.stats.lifesteal > 0 && this.player.lifestealCd <= 0 && this.player.stats.hp < this.player.stats.maxHp) {
       if (Math.random() * 100 < this.player.stats.lifesteal) {
         this.player.stats.hp = Math.min(this.player.stats.maxHp, this.player.stats.hp + 1);
         this.player.lifestealCd = 0.14;
@@ -1518,26 +1531,33 @@ export class GameScene extends Phaser.Scene {
 
     if (e.hp <= 0) {
       this.killsTotal += 1;
+      if (attackerRp) {
+        attackerRp.kills += 1;
+      }
       const isBoss = e.type === 'boss';
       if (isBoss) {
         this.bossPylons = this.bossPylons.filter(p => p.owner !== e);
         this.bossLasers = this.bossLasers.filter(l => l.owner !== e);
-        // Phase 2 · Boss 奖励：必掉 1 个随机武器模块存入模块库
+        // Phase 2 · Boss 奖励：每位玩家必掉 1 个随机武器模块存入各自模块库
         const dropModId = getRandomModuleId(this.wave, this.player.stats.luck);
         this.weaponSys.addModule(dropModId);
         this.spawnText(e.x, e.y - e.r - 32, `获得模块：${MODULE_DEFS[dropModId].name}`, MODULE_DEFS[dropModId].hexColor, 18, true);
+        for (const rp of this.remotePlayers) {
+          rp.weaponSys.addModule(getRandomModuleId(this.wave, rp.stats.luck));
+        }
       } else if (
         !this.training &&
         this.wave >= 3 &&
         e.gears > 0 &&
         (e.type === 'tank' || e.type === 'shielder') &&
         this.eliteModuleDropsThisWave < 1 &&
-        Math.random() < Math.min(0.18, 0.06 + this.player.stats.luck * 0.002)
+        Math.random() < Math.min(0.18, 0.06 + (attackerRp ? attackerRp.stats.luck : this.player.stats.luck) * 0.002)
       ) {
-        // Phase 2 · 精英敌人奖励：第3波起重甲/护盾精英有几率掉落模块（每波上限1个）
+        // Phase 2 · 精英敌人奖励：第3波起重甲/护盾精英有几率掉落模块（每波上限1个，归击杀者）
         this.eliteModuleDropsThisWave += 1;
-        const dropModId = getRandomModuleId(this.wave, this.player.stats.luck);
-        this.weaponSys.addModule(dropModId);
+        const dropLuck = attackerRp ? attackerRp.stats.luck : this.player.stats.luck;
+        const dropModId = getRandomModuleId(this.wave, dropLuck);
+        attackerWs.addModule(dropModId);
         this.spawnText(e.x, e.y - e.r - 28, `精英掉落：${MODULE_DEFS[dropModId].name}`, MODULE_DEFS[dropModId].hexColor, 16, true);
       }
 
@@ -2052,218 +2072,21 @@ export class GameScene extends Phaser.Scene {
     return { x: best.x, y: best.y };
   }
 
-  /** M3.3 房主权威驱动每位远程玩家的独立武器系统：独立索敌、独立冷却、独立开火与弹道伤害 */
+  /** M3.3 房主权威驱动每位远程玩家的完整武器系统：与房主共用同一套武器、模块、协同与弹道逻辑 */
   private stepRemotePlayerWeapons(rp: RemotePlayerState, dt: number): void {
-    const ws = rp.weaponSys;
-    const atkMult = Math.max(0.25, 1 + rp.stats.atkSpd / 100);
-    const dmgMult = Math.max(0.25, 1 + rp.stats.dmgPct / 100);
-
-    ws.equipped.forEach((w, i) => {
-      const def = WEAPON_DEFS[w.defId];
-      const orbitA = (Math.PI * 2 / Math.max(1, ws.equipped.length)) * i + this.animT * (def.drone ? 1.35 : 0.65);
-      const orbitR = def.drone ? 78 + Math.sin(this.animT * 2.6 + i) * 12 : def.reactiveShield ? 38 : 44;
-      w.x = rp.x + Math.cos(orbitA) * orbitR;
-      w.y = rp.y + Math.sin(orbitA) * orbitR;
-      if (w.kick > 0) w.kick = Math.max(0, w.kick - dt * 6);
-      w.cd -= dt;
-
-      if (def.reactiveShield || rp.downed) {
-        w.angle = orbitA;
-        return;
-      }
-
-      let target: Enemy | null = null;
-      let targetBeacon: EnergyBeacon | null = null;
-      let bestD = def.range;
-      const nearIdx = this.queryCollisionGrid(w.x, w.y, def.range + this.maxEnemyRadius);
-      for (let ni = 0; ni < nearIdx.length; ni++) {
-        const e = this.enemies[nearIdx[ni]];
-        if (!e || e.hp <= 0 || e.spawnWarn > 0) continue;
-        const d = Math.hypot(e.x - w.x, e.y - w.y);
-        if (d < bestD) {
-          bestD = d;
-          target = e;
-        }
-      }
-      if (!target) {
-        for (const bc of this.beacons) {
-          if (bc.hp <= 0) continue;
-          const d = Math.hypot(bc.x - w.x, bc.y - w.y);
-          if (d < bestD) {
-            bestD = d;
-            targetBeacon = bc;
-          }
-        }
-      }
-
-      const tx = target?.x ?? targetBeacon?.x;
-      const ty = target?.y ?? targetBeacon?.y;
-      if (tx === undefined || ty === undefined) {
-        w.angle = orbitA;
-        return;
-      }
-
-      const aim = Math.atan2(ty - w.y, tx - w.x);
-      w.angle = aim;
-      if (w.cd > 0) return;
-
-      const tierMult = Math.pow(1.42, w.tier - 1);
-      const baseDmg = Math.max(1, Math.round(def.baseDmg * tierMult * dmgMult));
-      const isCrit = Math.random() * 100 < rp.stats.crit;
-      const dmg = isCrit ? Math.round(baseDmg * 1.75) : baseDmg;
-      const cdBase = def.cooldown / Math.pow(1.06, w.tier - 1);
-      w.cd = Math.max(0.09, cdBase / atkMult);
-      w.kick = 1;
-
-      if (def.melee) {
-        if (target) {
-          const hitR = def.range + target.r;
-          if (Math.hypot(target.x - w.x, target.y - w.y) <= hitR) {
-            const prevHp = target.hp;
-            this.damageEnemy(
-              target, dmg, isCrit,
-              Math.cos(aim) * FEEL_CONFIG.knockback.melee,
-              Math.sin(aim) * FEEL_CONFIG.knockback.melee,
-              target.x, target.y, def.color,
-              { weaponRef: w, weaponTier: w.tier, attackerId: rp.id }
-            );
-            if (prevHp > 0 && target.hp <= 0) rp.kills += 1;
-          }
-        }
-        for (const bc of this.beacons) {
-          if (bc.hp > 0 && Math.hypot(bc.x - rp.x, bc.y - rp.y) <= def.range + bc.r) {
-            this.hitBeacon(bc);
-          }
-        }
-        for (const py of this.bossPylons) {
-          if (py.hp > 0 && Math.hypot(py.x - rp.x, py.y - rp.y) <= def.range + py.r) {
-            this.hitBossPylon(py, dmg);
-          }
-        }
-      } else {
-        const sp = def.speed || 560;
-        ws.bullets.push({
-          defId: w.defId,
-          x: w.x + Math.cos(aim) * 14,
-          y: w.y + Math.sin(aim) * 14,
-          vx: Math.cos(aim) * sp,
-          vy: Math.sin(aim) * sp,
-          dmg,
-          isCrit,
-          color: def.color,
-          hexColor: def.hexColor,
-          r: def.splash ? 7 : 5,
-          life: Math.max(0.55, (def.range + 120) / sp),
-          homing: Boolean(def.drone),
-          splash: def.splash ?? 0,
-          pierce: w.defId === 'railgun' ? 3 : w.defId === 'laser' ? 2 : 0,
-          hitSet: new Set<object>(),
-          weaponRef: w,
-          weaponTier: w.tier
-        });
-      }
-    });
-
-    // 更新远程玩家子弹与命中判定
-    for (const b of ws.bullets) {
-      b.life -= dt;
-      if (b.life <= 0) continue;
-      if (b.homing && this.enemies.length > 0) {
-        let best: Enemy | null = null;
-        let bd2 = 440 * 440;
-        const homingIdx = this.queryCollisionGrid(b.x, b.y, 440 + this.maxEnemyRadius);
-        for (let hi = 0; hi < homingIdx.length; hi++) {
-          const e = this.enemies[homingIdx[hi]];
-          if (!e || e.hp <= 0 || e.spawnWarn > 0) continue;
-          const dx = e.x - b.x;
-          const dy = e.y - b.y;
-          const d2 = dx * dx + dy * dy;
-          if (d2 < bd2) { bd2 = d2; best = e; }
-        }
-        if (best) {
-          const desired = Math.atan2(best.y - b.y, best.x - b.x);
-          const sp = Math.hypot(b.vx, b.vy);
-          b.vx += (Math.cos(desired) * sp - b.vx) * Math.min(1, dt * 8);
-          b.vy += (Math.sin(desired) * sp - b.vy) * Math.min(1, dt * 8);
-        }
-      }
-      b.x += b.vx * dt;
-      b.y += b.vy * dt;
-
-      const hitIdx = this.queryCollisionGrid(b.x, b.y, b.r + this.maxEnemyRadius);
-      for (let hi = 0; hi < hitIdx.length; hi++) {
-        const e = this.enemies[hitIdx[hi]];
-        if (!e || e.hp <= 0 || b.life <= 0 || b.hitSet.has(e) || e.spawnWarn > 0) continue;
-        const dx = e.x - b.x;
-        const dy = e.y - b.y;
-        const hitR = e.r + b.r;
-        if (dx * dx + dy * dy < hitR * hitR) {
-          b.hitSet.add(e);
-          const prevHp = e.hp;
-          const a = Math.atan2(b.vy, b.vx);
-          this.damageEnemy(
-            e, b.dmg, b.isCrit,
-            Math.cos(a) * FEEL_CONFIG.knockback.bullet,
-            Math.sin(a) * FEEL_CONFIG.knockback.bullet,
-            b.x, b.y, b.color,
-            { isDrone: b.defId === 'drone', weaponRef: b.weaponRef, weaponTier: b.weaponTier, attackerId: rp.id }
-          );
-          if (prevHp > 0 && e.hp <= 0) rp.kills += 1;
-          if (b.splash > 0) {
-            this.killRings.push({
-              x: b.x, y: b.y, rStart: 12, rEnd: b.splash,
-              life: 0.2, maxLife: 0.2, color: UI_THEME.accentOrange, lineW: 2.5, alpha: 0.65
-            });
-            const splashIdx = this.queryCollisionGrid(b.x, b.y, b.splash + this.maxEnemyRadius);
-            for (let ji = 0; ji < splashIdx.length; ji++) {
-              const e2 = this.enemies[splashIdx[ji]];
-              if (!e2 || e2 === e || e2.hp <= 0 || e2.spawnWarn > 0) continue;
-              const sx = e2.x - b.x;
-              const sy = e2.y - b.y;
-              const sr = b.splash + e2.r;
-              if (sx * sx + sy * sy <= sr * sr) {
-                const prev2 = e2.hp;
-                const sd = Math.hypot(sx, sy) || 1;
-                this.damageEnemy(
-                  e2, b.dmg, b.isCrit,
-                  (sx / sd) * FEEL_CONFIG.knockback.splash,
-                  (sy / sd) * FEEL_CONFIG.knockback.splash,
-                  b.x, b.y, UI_THEME.accentOrange,
-                  { isExplosion: true, weaponRef: b.weaponRef, weaponTier: b.weaponTier, attackerId: rp.id }
-                );
-                if (prev2 > 0 && e2.hp <= 0) rp.kills += 1;
-              }
-            }
-            b.life = 0;
-          } else if (b.pierce > 0) {
-            b.pierce -= 1;
-          } else {
-            b.life = 0;
-          }
-        }
-      }
-
-      if (b.life > 0) {
-        for (const bc of this.beacons) {
-          if (bc.hp > 0 && Math.hypot(bc.x - b.x, bc.y - b.y) < bc.r + b.r) {
-            this.hitBeacon(bc);
-            b.life = 0;
-            break;
-          }
-        }
-      }
-      if (b.life > 0) {
-        for (const py of this.bossPylons) {
-          if (py.hp > 0 && Math.hypot(py.x - b.x, py.y - b.y) < py.r + b.r) {
-            this.hitBossPylon(py, b.dmg);
-            b.life = 0;
-            break;
-          }
-        }
-      }
-    }
-    ws.bullets = ws.bullets.filter(b => b.life > 0);
-    ws.updateFx(dt);
+    const hero = HERO_POOL.find(h => h.id === rp.characterId);
+    const actor = {
+      id: rp.id,
+      x: rp.x,
+      y: rp.y,
+      stats: rp.stats,
+      weaponSys: rp.weaponSys,
+      isMage: Boolean(hero?.isMage),
+      isHost: false
+    };
+    this.stepWeaponsForActor(actor, dt);
+    this.stepBulletsForActor(actor, dt);
+    rp.weaponSys.updateFx(dt);
   }
 
   private nextGuestReqId(): string {
@@ -2414,7 +2237,12 @@ export class GameScene extends Phaser.Scene {
       msg.type !== 'shop_buy' &&
       msg.type !== 'shop_refresh' &&
       msg.type !== 'shop_lock' &&
-      msg.type !== 'shop_ready'
+      msg.type !== 'shop_ready' &&
+      msg.type !== 'shop_merge' &&
+      msg.type !== 'shop_sell' &&
+      msg.type !== 'module_equip' &&
+      msg.type !== 'module_unequip' &&
+      msg.type !== 'module_salvage'
     ) {
       return;
     }
@@ -2517,6 +2345,46 @@ export class GameScene extends Phaser.Scene {
         this.renderShop();
       }
       this.broadcastCoopSnapshot();
+      return;
+    }
+
+    if (msg.type === 'shop_merge') {
+      if (!rp.weaponSys.canMergeAt(msg.slot)) return;
+      rp.weaponSys.mergeAt(msg.slot);
+      this.broadcastCoopSnapshot();
+      return;
+    }
+
+    if (msg.type === 'shop_sell') {
+      if (!rp.weaponSys.equipped[msg.slot]) return;
+      const val = rp.weaponSys.sellAt(msg.slot);
+      rp.gears += val;
+      this.broadcastCoopSnapshot();
+      return;
+    }
+
+    if (msg.type === 'module_equip') {
+      const err = rp.weaponSys.equipModule(msg.weaponIdx, msg.inventoryIdx, msg.replaceSlotIdx);
+      if (!err) {
+        this.broadcastCoopSnapshot();
+      }
+      return;
+    }
+
+    if (msg.type === 'module_unequip') {
+      const removed = rp.weaponSys.unequipModule(msg.weaponIdx, msg.slotIdx);
+      if (removed) {
+        this.broadcastCoopSnapshot();
+      }
+      return;
+    }
+
+    if (msg.type === 'module_salvage') {
+      const val = rp.weaponSys.salvageModule(msg.inventoryIdx);
+      if (val > 0) {
+        rp.gears += val;
+        this.broadcastCoopSnapshot();
+      }
       return;
     }
   }
@@ -2718,6 +2586,7 @@ export class GameScene extends Phaser.Scene {
       shopTimer: includePrep ? Math.max(0, this.shopAutoTimer) : undefined,
       wave: this.wave,
       waveTime: Math.round(this.waveTime * 10) / 10,
+      enemyCount: this.enemies.length,
       gears: this.gears,
       xp: this.xp,
       nextXp: this.nextXp,
@@ -2869,9 +2738,9 @@ export class GameScene extends Phaser.Scene {
           })
         : undefined,
       beams: [
-        ...this.weaponSys.beams,
-        ...this.remotePlayers.flatMap(rp => rp.weaponSys.beams)
-      ].slice(0, 16).map(b => ({
+        ...this.weaponSys.beams.slice(-8),
+        ...this.remotePlayers.flatMap(rp => rp.weaponSys.beams.slice(-8))
+      ].slice(-24).map(b => ({
         x1: Math.round(b.x1),
         y1: Math.round(b.y1),
         x2: Math.round(b.x2),
@@ -2881,9 +2750,9 @@ export class GameScene extends Phaser.Scene {
         a: r2(Math.max(0, b.life / Math.max(0.01, b.maxLife)))
       })),
       slashes: [
-        ...this.weaponSys.slashes,
-        ...this.remotePlayers.flatMap(rp => rp.weaponSys.slashes)
-      ].slice(0, 16).map(s => ({
+        ...this.weaponSys.slashes.slice(-8),
+        ...this.remotePlayers.flatMap(rp => rp.weaponSys.slashes.slice(-8))
+      ].slice(-24).map(s => ({
         x: Math.round(s.x),
         y: Math.round(s.y),
         ang: r2(s.angle),
@@ -2892,9 +2761,9 @@ export class GameScene extends Phaser.Scene {
         a: r2(Math.max(0, s.life / Math.max(0.01, s.maxLife)))
       })),
       bolts: [
-        ...this.weaponSys.lightnings,
-        ...this.remotePlayers.flatMap(rp => rp.weaponSys.lightnings)
-      ].slice(0, 24).map(l => ({
+        ...this.weaponSys.lightnings.slice(-12),
+        ...this.remotePlayers.flatMap(rp => rp.weaponSys.lightnings.slice(-12))
+      ].slice(-36).map(l => ({
         x1: Math.round(l.x1),
         y1: Math.round(l.y1),
         x2: Math.round(l.x2),
@@ -3391,19 +3260,45 @@ export class GameScene extends Phaser.Scene {
   }
 
   private stepWeapons(dt: number): void {
-    const atkMult = Math.max(0.25, 1 + this.getEffectiveAtkSpd() / 100);
-    const dmgMult = Math.max(0.25, 1 + this.player.stats.dmgPct / 100);
-    const tags = this.weaponSys.getTagCounts();
+    this.stepWeaponsForActor({
+      id: 'host',
+      x: this.player.x,
+      y: this.player.y,
+      stats: this.player.stats,
+      weaponSys: this.weaponSys,
+      isMage: this.isCurrentHeroMage(),
+      isHost: true
+    }, dt);
+  }
+
+  private stepWeaponsForActor(
+    actor: {
+      id: string;
+      x: number;
+      y: number;
+      stats: PlayerStats;
+      weaponSys: WeaponSystem;
+      isMage: boolean;
+      isHost: boolean;
+    },
+    dt: number
+  ): void {
+    const ws = actor.weaponSys;
+    const tags = ws.getTagCounts();
+    const techBonus = tags['科技'] >= 2 ? (tags['科技'] - 1) * 6 : 0;
+    const atkMult = Math.max(0.25, 1 + (actor.stats.atkSpd + techBonus) / 100);
+    const dmgMult = Math.max(0.25, 1 + actor.stats.dmgPct / 100);
     const elecBonus = tags['雷电'] >= 2 ? (tags['雷电'] - 1) * 0.25 : 0;
     const blastBonus = tags['爆破'] >= 2 ? 1 + (tags['爆破'] - 1) * 0.16 : 1;
     const pierceBonus = tags['穿透'] >= 2 ? tags['穿透'] - 1 : 0;
+    const dmgOptsBase = actor.isHost ? {} : { attackerId: actor.id };
 
-    this.weaponSys.equipped.forEach((w, i) => {
+    ws.equipped.forEach((w, i) => {
       const def = WEAPON_DEFS[w.defId];
-      const orbitA = (Math.PI * 2 / Math.max(1, this.weaponSys.equipped.length)) * i + this.animT * (def.drone ? 1.35 : 0.65);
+      const orbitA = (Math.PI * 2 / Math.max(1, ws.equipped.length)) * i + this.animT * (def.drone ? 1.35 : 0.65);
       const orbitR = def.drone ? 78 + Math.sin(this.animT * 2.6 + i) * 12 : def.reactiveShield ? 38 : 44;
-      w.x = this.player.x + Math.cos(orbitA) * orbitR;
-      w.y = this.player.y + Math.sin(orbitA) * orbitR;
+      w.x = actor.x + Math.cos(orbitA) * orbitR;
+      w.y = actor.y + Math.sin(orbitA) * orbitR;
       if (w.kick > 0) {
         const decay = w.defId === 'missile' ? 2.2 : (w.defId === 'frost_nova' || w.defId === 'grenade') ? 3.5 : 6;
         w.kick = Math.max(0, w.kick - dt * decay);
@@ -3424,9 +3319,9 @@ export class GameScene extends Phaser.Scene {
       // 脉冲护盾：平时绕体防御 + 受击反震；III 阶起周期自动释放震荡环
       if (def.reactiveShield) {
         w.angle = orbitA;
-        if (w.tier >= PHASE1_CONFIG.baton.passivePulseTier) {
+        if (actor.isHost && w.tier >= PHASE1_CONFIG.baton.passivePulseTier) {
           w.passivePulseCd = (w.passivePulseCd ?? PHASE1_CONFIG.baton.passivePulseCd) - dt;
-          if (w.passivePulseCd <= 0 && this.enemies.some(e => e.hp > 0 && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= def.range + 40)) {
+          if (w.passivePulseCd <= 0 && this.enemies.some(e => e.hp > 0 && Math.hypot(e.x - actor.x, e.y - actor.y) <= def.range + 40)) {
             w.passivePulseCd = w.tier >= 7 ? PHASE1_CONFIG.baton.passivePulseCdT7 : PHASE1_CONFIG.baton.passivePulseCd;
             this.triggerReactiveShieldPulse();
           }
@@ -3499,8 +3394,8 @@ export class GameScene extends Phaser.Scene {
       w.cd = (def.cooldown / localAtkMult) * overloadCdMult;
       w.kick = isOverloaded ? 1.4 : 1;
 
-      const isCrit = Math.random() * 100 < this.player.stats.crit;
-      const staffMult = def.isStaff && !this.isCurrentHeroMage() ? 0.6 : 1;
+      const isCrit = Math.random() * 100 < actor.stats.crit;
+      const staffMult = def.isStaff && !actor.isMage ? 0.6 : 1;
       let dmg = Math.max(1, Math.round(def.baseDmg * TIER_MULT[w.tier] * dmgMult * staffMult * (isCrit ? 1.85 : 1)));
 
       if (isOverloaded) {
@@ -3536,36 +3431,36 @@ export class GameScene extends Phaser.Scene {
         const isRadial = isTesla || isFrostNova;
         const rangeScaled = isTesla ? def.range * blastBonus : def.range * (w.tier >= 3 ? 1.15 : 1);
         if (isTesla) {
-          sound.zap();
-          this.weaponSys.spawnParticles(this.player.x, this.player.y, def.color, 18, 260);
+          if (actor.isHost) sound.zap();
+          ws.spawnParticles(actor.x, actor.y, def.color, 18, 260);
           this.killRings.push({
-            x: this.player.x, y: this.player.y,
+            x: actor.x, y: actor.y,
             rStart: 24, rEnd: rangeScaled,
             life: 0.22, maxLife: 0.22, color: def.color, lineW: 3, alpha: 0.6
           });
         } else if (isFrostNova) {
-          sound.laser();
-          this.weaponSys.spawnParticles(this.player.x, this.player.y, def.color, 20, 240);
+          if (actor.isHost) sound.laser();
+          ws.spawnParticles(actor.x, actor.y, def.color, 20, 240);
           this.killRings.push({
-            x: this.player.x, y: this.player.y,
+            x: actor.x, y: actor.y,
             rStart: 18, rEnd: rangeScaled,
             life: 0.26, maxLife: 0.26, color: isOverloaded ? 0xc084fc : def.color, lineW: 4, alpha: 0.78
           });
           this.killRings.push({
-            x: this.player.x, y: this.player.y,
+            x: actor.x, y: actor.y,
             rStart: 8, rEnd: rangeScaled * 0.72,
             life: 0.18, maxLife: 0.18, color: 0xe0f2fe, lineW: 2.2, alpha: 0.7
           });
         }
         if (!isFrostNova) {
-          this.weaponSys.slashes.push({ x: isRadial ? this.player.x : w.x, y: isRadial ? this.player.y : w.y, angle: w.angle, range: rangeScaled * 0.9, life: 0.18, maxLife: 0.18, color: isOverloaded ? 0xc084fc : def.color });
+          ws.slashes.push({ x: isRadial ? actor.x : w.x, y: isRadial ? actor.y : w.y, angle: w.angle, range: rangeScaled * 0.9, life: 0.18, maxLife: 0.18, color: isOverloaded ? 0xc084fc : def.color });
         }
         const kb = (def.knockback ?? FEEL_CONFIG.knockback.melee) * (tags['震荡'] >= 2 ? 1.35 : 1);
         let hitAny = false;
         for (const e of this.enemies) {
-          const d = Math.hypot(e.x - this.player.x, e.y - this.player.y);
+          const d = Math.hypot(e.x - actor.x, e.y - actor.y);
           if (d <= rangeScaled + e.r) {
-            const aTo = Math.atan2(e.y - this.player.y, e.x - this.player.x);
+            const aTo = Math.atan2(e.y - actor.y, e.x - actor.x);
             let diff = Math.abs(aTo - w.angle);
             if (diff > Math.PI) diff = Math.PI * 2 - diff;
             if (isRadial || diff < 1.15) {
@@ -3577,17 +3472,17 @@ export class GameScene extends Phaser.Scene {
                 Math.cos(aTo) * kb, Math.sin(aTo) * kb,
                 e.x - Math.cos(aTo) * e.r * 0.7, e.y - Math.sin(aTo) * e.r * 0.7,
                 isOverloaded ? 0xc084fc : def.color,
-                { isLightning: isTesla, isExplosion: isTesla, weaponRef: w, weaponTier: w.tier }
+                { isLightning: isTesla, isExplosion: isTesla, weaponRef: w, weaponTier: w.tier, ...dmgOptsBase }
               );
             }
           }
         }
-        if (!hitAny && !isRadial) sound.laser();
+        if (actor.isHost && !hitAny && !isRadial) sound.laser();
         for (const b of this.beacons) {
-          if (Math.hypot(b.x - this.player.x, b.y - this.player.y) <= def.range + b.r) this.hitBeacon(b);
+          if (Math.hypot(b.x - actor.x, b.y - actor.y) <= def.range + b.r) this.hitBeacon(b);
         }
         for (const py of this.bossPylons) {
-          if (py.hp > 0 && Math.hypot(py.x - this.player.x, py.y - this.player.y) <= def.range + py.r) {
+          if (py.hp > 0 && Math.hypot(py.x - actor.x, py.y - actor.y) <= def.range + py.r) {
             this.hitBossPylon(py, dmg);
           }
         }
@@ -3604,18 +3499,18 @@ export class GameScene extends Phaser.Scene {
         const endY = w.y + dirY * beamLen;
         const beamW = (5 + Math.min(8, (w.tier - 1) * 0.9)) * (isOverloaded ? 1.45 : 1);
         const hitPad = beamW * 0.65;
-        this.weaponSys.beams.push({
+        ws.beams.push({
           x1: startX, y1: startY, x2: endX, y2: endY,
           width: beamW, color: isOverloaded ? 0xc084fc : def.color, life: 0.14, maxLife: 0.14
         });
-        sound.laser();
+        if (actor.isHost) sound.laser();
         for (const e of this.enemies) {
           if (e.hp <= 0 || e.spawnWarn > 0) continue;
           const proj = clamp((e.x - startX) * dirX + (e.y - startY) * dirY, 0, beamLen);
           const cx = startX + dirX * proj;
           const cy = startY + dirY * proj;
           if (Math.hypot(e.x - cx, e.y - cy) <= e.r + hitPad) {
-            this.damageEnemy(e, dmg, isCrit, dirX * 26, dirY * 26, cx, cy, isOverloaded ? 0xc084fc : def.color, { weaponRef: w, weaponTier: w.tier });
+            this.damageEnemy(e, dmg, isCrit, dirX * 26, dirY * 26, cx, cy, isOverloaded ? 0xc084fc : def.color, { weaponRef: w, weaponTier: w.tier, ...dmgOptsBase });
           }
         }
         for (const py of this.bossPylons) {
@@ -3631,7 +3526,7 @@ export class GameScene extends Phaser.Scene {
       }
 
       if (w.defId === 'arc' && targetEnemy) {
-        sound.zap();
+        if (actor.isHost) sound.zap();
         let curr: Enemy | null = targetEnemy;
         const visited = new Set<Enemy>();
         const maxJumps = Math.min(PHASE1_CONFIG.arc.maxChainJumps, 1 + w.tier);
@@ -3641,7 +3536,7 @@ export class GameScene extends Phaser.Scene {
         let prevY = w.y;
         for (let k = 0; k < maxJumps && curr; k++) {
           visited.add(curr);
-          this.weaponSys.lightnings.push({ x1: prevX, y1: prevY, x2: curr.x, y2: curr.y, life: 0.16 });
+          ws.lightnings.push({ x1: prevX, y1: prevY, x2: curr.x, y2: curr.y, life: 0.16 });
           const a = Math.atan2(curr.y - prevY, curr.x - prevX);
           curr.applyShock(PHASE1_CONFIG.arc.shockDuration);
           this.damageEnemy(
@@ -3649,7 +3544,7 @@ export class GameScene extends Phaser.Scene {
             Math.cos(a) * FEEL_CONFIG.knockback.arc,
             Math.sin(a) * FEEL_CONFIG.knockback.arc,
             curr.x, curr.y, isOverloaded ? 0xc084fc : UI_THEME.accentYellow,
-            { isLightning: true, weaponRef: w, weaponTier: w.tier, chainDepth: 0 }
+            { isLightning: true, weaponRef: w, weaponTier: w.tier, chainDepth: 0, ...dmgOptsBase }
           );
           prevX = curr.x;
           prevY = curr.y;
@@ -3666,8 +3561,10 @@ export class GameScene extends Phaser.Scene {
         return;
       }
 
-      if (w.defId === 'missile' || w.defId === 'grenade') sound.missile();
-      else sound.laser();
+      if (actor.isHost) {
+        if (w.defId === 'missile' || w.defId === 'grenade') sound.missile();
+        else sound.laser();
+      }
 
       const basePierce = w.defId === 'railgun'
         ? 3 + w.tier
@@ -3701,7 +3598,7 @@ export class GameScene extends Phaser.Scene {
         const perSplash = Math.round(splashScaled * 0.85);
         for (const [side, spread] of [[-5.5, -0.14], [5.5, 0.14]] as const) {
           const sa = w.angle + spread;
-          this.weaponSys.bullets.push({
+          ws.bullets.push({
             defId: w.defId,
             x: w.x + fwdX * 11 + sideX * side,
             y: w.y + fwdY * 11 + sideY * side,
@@ -3726,7 +3623,7 @@ export class GameScene extends Phaser.Scene {
         }
       } else {
         for (const sa of shotAngles) {
-          this.weaponSys.bullets.push({
+          ws.bullets.push({
             defId: w.defId,
             x: w.x,
             y: w.y,
@@ -3754,7 +3651,7 @@ export class GameScene extends Phaser.Scene {
       // Phase 1 · 追踪微导弹 VII 阶质变：追加 1 枚子母微弹
       if (w.defId === 'missile' && w.tier >= PHASE1_CONFIG.blast.clusterTier) {
         const subA = w.angle + (Math.random() > 0.5 ? 0.35 : -0.35);
-        this.weaponSys.bullets.push({
+        ws.bullets.push({
           defId: 'missile',
           x: w.x,
           y: w.y,
@@ -3934,10 +3831,31 @@ export class GameScene extends Phaser.Scene {
   }
 
   private stepBullets(dt: number): void {
-    if (this.weaponSys.bullets.length > 0 && this.enemies.length > 0) {
+    this.stepBulletsForActor({
+      id: 'host',
+      x: this.player.x,
+      y: this.player.y,
+      weaponSys: this.weaponSys,
+      isHost: true
+    }, dt);
+  }
+
+  private stepBulletsForActor(
+    actor: {
+      id: string;
+      x: number;
+      y: number;
+      weaponSys: WeaponSystem;
+      isHost: boolean;
+    },
+    dt: number
+  ): void {
+    const ws = actor.weaponSys;
+    const dmgOptsBase = actor.isHost ? {} : { attackerId: actor.id };
+    if (ws.bullets.length > 0 && this.enemies.length > 0 && actor.isHost) {
       this.rebuildCollisionGrid();
     }
-    for (const b of this.weaponSys.bullets) {
+    for (const b of ws.bullets) {
       b.life -= dt;
       if (b.life <= 0) continue;
       if (b.homing && this.enemies.length > 0) {
@@ -3961,8 +3879,8 @@ export class GameScene extends Phaser.Scene {
       }
       b.x += b.vx * dt;
       b.y += b.vy * dt;
-      const pDx = b.x - this.player.x;
-      const pDy = b.y - this.player.y;
+      const pDx = b.x - actor.x;
+      const pDy = b.y - actor.y;
       if (pDx * pDx + pDy * pDy > 950 * 950) {
         b.life = 0;
         continue;
@@ -3978,9 +3896,11 @@ export class GameScene extends Phaser.Scene {
         if (dx * dx + dy * dy < hitR * hitR) {
           b.hitSet.add(e);
           if (b.splash > 0) {
-            sound.boom();
-            this.addShake(this.shakeConfig.boom);
-            this.weaponSys.spawnParticles(b.x, b.y, UI_THEME.accentOrange, FEEL_CONFIG.particles.boomCount, FEEL_CONFIG.particles.boomSpeed);
+            if (actor.isHost) {
+              sound.boom();
+              this.addShake(this.shakeConfig.boom);
+            }
+            ws.spawnParticles(b.x, b.y, UI_THEME.accentOrange, FEEL_CONFIG.particles.boomCount, FEEL_CONFIG.particles.boomSpeed);
             this.killRings.push({
               x: b.x, y: b.y, rStart: 14, rEnd: b.splash,
               life: 0.22, maxLife: 0.22, color: b.isCluster ? 0xfbbf24 : UI_THEME.accentOrange, lineW: 3, alpha: 0.72
@@ -4000,7 +3920,7 @@ export class GameScene extends Phaser.Scene {
                   (sx / sd) * FEEL_CONFIG.knockback.splash,
                   (sy / sd) * FEEL_CONFIG.knockback.splash,
                   b.x, b.y, UI_THEME.accentOrange,
-                  { isExplosion: true, chainDepth: b.isCluster ? 1 : 0, weaponRef: b.isCluster ? undefined : b.weaponRef, weaponTier: b.weaponTier }
+                  { isExplosion: true, chainDepth: b.isCluster ? 1 : 0, weaponRef: b.isCluster ? undefined : b.weaponRef, weaponTier: b.weaponTier, ...dmgOptsBase }
                 );
               }
             }
@@ -4013,7 +3933,7 @@ export class GameScene extends Phaser.Scene {
               Math.cos(a) * FEEL_CONFIG.knockback.bullet,
               Math.sin(a) * FEEL_CONFIG.knockback.bullet,
               b.x, b.y, b.color,
-              { isDrone: isDroneShot, weaponRef: b.weaponRef, weaponTier: b.weaponTier }
+              { isDrone: isDroneShot, weaponRef: b.weaponRef, weaponTier: b.weaponTier, ...dmgOptsBase }
             );
             // Phase 1 · 掌心激光炮 III 阶质变：穿透时迸裂小范围能量溅射
             if (b.pierceSplash && b.pierce > 0) {
@@ -4029,7 +3949,7 @@ export class GameScene extends Phaser.Scene {
                 const sy = e2.y - b.y;
                 const sr = b.pierceSplash + e2.r;
                 if (sx * sx + sy * sy <= sr * sr) {
-                  this.damageEnemy(e2, splashDmg, false, 0, 0, b.x, b.y, b.color);
+                  this.damageEnemy(e2, splashDmg, false, 0, 0, b.x, b.y, b.color, dmgOptsBase);
                 }
               }
             }
@@ -4058,7 +3978,7 @@ export class GameScene extends Phaser.Scene {
         }
       }
     }
-    this.weaponSys.bullets = this.weaponSys.bullets.filter(b => b.life > 0);
+    ws.bullets = ws.bullets.filter(b => b.life > 0);
   }
 
   private finishWave(): void {
@@ -5142,6 +5062,12 @@ export class GameScene extends Phaser.Scene {
       canMerge ? 'primary' : 'ghost',
       () => {
         if (!canMerge) return;
+        if (this.coopRole === 'guest') {
+          sound.merge();
+          coopNet.sendAction({ type: 'shop_merge', reqId: this.nextGuestReqId(), slot: slotIdx });
+          this.closeWeaponActionPopup();
+          return;
+        }
         this.weaponSys.mergeAt(slotIdx);
         sound.merge();
         this.closeWeaponActionPopup();
@@ -5155,6 +5081,12 @@ export class GameScene extends Phaser.Scene {
       `回收 (+${sellVal})`,
       'danger',
       () => {
+        if (this.coopRole === 'guest') {
+          sound.pickup();
+          coopNet.sendAction({ type: 'shop_sell', reqId: this.nextGuestReqId(), slot: slotIdx });
+          this.closeWeaponActionPopup();
+          return;
+        }
         const val = this.weaponSys.sellAt(slotIdx);
         this.gears += val;
         sound.pickup();
@@ -5291,6 +5223,12 @@ export class GameScene extends Phaser.Scene {
         const unequipBtn = createIndustrialButton(
           this, leftX + leftW - 72, sy + sh - 30, 118, 38, '卸下', 'warning',
           () => {
+            if (this.coopRole === 'guest') {
+              sound.pickup();
+              coopNet.sendAction({ type: 'module_unequip', reqId: this.nextGuestReqId(), weaponIdx, slotIdx: s });
+              this.closeWeaponActionPopup();
+              return;
+            }
             this.weaponSys.unequipModule(weaponIdx, s);
             sound.pickup();
             this.openModulePickerModal(weaponIdx, page);
@@ -5455,6 +5393,12 @@ export class GameScene extends Phaser.Scene {
             `换槽${slotIdx + 1}`,
             'warning',
             () => {
+              if (this.coopRole === 'guest') {
+                sound.merge();
+                coopNet.sendAction({ type: 'module_equip', reqId: this.nextGuestReqId(), weaponIdx, inventoryIdx: invIdx, replaceSlotIdx: slotIdx });
+                this.closeWeaponActionPopup();
+                return;
+              }
               const err = this.weaponSys.equipModule(weaponIdx, invIdx, slotIdx);
               if (!err) {
                 sound.merge();
@@ -5472,6 +5416,12 @@ export class GameScene extends Phaser.Scene {
           canEquip ? 'primary' : 'ghost',
           () => {
             if (!canEquip) return;
+            if (this.coopRole === 'guest') {
+              sound.merge();
+              coopNet.sendAction({ type: 'module_equip', reqId: this.nextGuestReqId(), weaponIdx, inventoryIdx: invIdx });
+              this.closeWeaponActionPopup();
+              return;
+            }
             const err = this.weaponSys.equipModule(weaponIdx, invIdx);
             if (!err) {
               sound.merge();
@@ -5489,6 +5439,12 @@ export class GameScene extends Phaser.Scene {
         `分解 +${salvVal}`,
         'danger',
         () => {
+          if (this.coopRole === 'guest') {
+            sound.pickup();
+            coopNet.sendAction({ type: 'module_salvage', reqId: this.nextGuestReqId(), inventoryIdx: invIdx });
+            this.closeWeaponActionPopup();
+            return;
+          }
           const val = this.weaponSys.salvageModule(invIdx);
           this.gears += val;
           sound.pickup();
@@ -6517,7 +6473,10 @@ export class GameScene extends Phaser.Scene {
       ug.lineStyle(2, UI_THEME.accentRed, 0.95);
       ug.fillRoundedRect(GAME_WIDTH / 2 - 220, 82, 440, 30, 6);
       ug.strokeRoundedRect(GAME_WIDTH / 2 - 220, 82, 440, 30, 6);
-      this.boundaryWarnText.setText(`⚠ 警报：已越界！怪潮暴走中 (${this.enemies.length}/${hardCap})`);
+      const currentEnemyCount = this.coopRole === 'guest'
+        ? (this.guestState?.enemyCount ?? this.guestState?.enemies.length ?? 0)
+        : this.enemies.length;
+      this.boundaryWarnText.setText(`⚠ 警报：已越界！怪潮暴走中 (${currentEnemyCount}/${hardCap})`);
       this.boundaryWarnText.setColor('#ffe4e6');
       this.boundaryWarnText.setPosition(GAME_WIDTH / 2, 97);
       this.boundaryWarnText.setAlpha(0.85 + Math.sin(this.animT * 12) * 0.15);
@@ -6538,19 +6497,44 @@ export class GameScene extends Phaser.Scene {
       this.boundaryWarnText.setAlpha(0);
     }
 
-    // 顶部固定工业风 Boss 大血条 HUD（带 50% 转阶段刻度线与护盾/瘫痪状态）
-    const activeBoss = this.enemies.find(e => e.type === 'boss' && e.hp > 0);
-    if (activeBoss) {
+    // 顶部固定工业风 Boss 大血条 HUD（带 50% 转阶段刻度线与护盾/瘫痪状态；客机端从快照读取）
+    const bossHud = (() => {
+      if (this.coopRole === 'guest') {
+        const b = this.guestState?.enemies.find(e => e.t === 'boss' && e.hp > 0);
+        if (!b) return null;
+        return {
+          hp: b.hp,
+          maxHp: b.maxHp,
+          paralyzed: Boolean(b.pz),
+          shielded: Boolean(b.sh),
+          phase: b.phase ?? 1,
+          displayName: b.name ?? 'BOSS',
+          bossTier: b.bt ?? 'mid'
+        };
+      }
+      const b = this.enemies.find(e => e.type === 'boss' && e.hp > 0);
+      if (!b) return null;
+      return {
+        hp: b.hp,
+        maxHp: b.maxHp,
+        paralyzed: b.paralyzeTimer > 0,
+        shielded: b.shielded,
+        phase: b.phase,
+        displayName: b.displayName,
+        bossTier: b.bossTier
+      };
+    })();
+    if (bossHud) {
       const bx = GAME_WIDTH / 2 - 220;
       const by = 114;
       const bw = 440;
       const bh = 16;
-      const ratio = clamp(activeBoss.hp / Math.max(1, activeBoss.maxHp), 0, 1);
-      const barCol = activeBoss.paralyzeTimer > 0
+      const ratio = clamp(bossHud.hp / Math.max(1, bossHud.maxHp), 0, 1);
+      const barCol = bossHud.paralyzed
         ? UI_THEME.accentCyan
-        : activeBoss.shielded
+        : bossHud.shielded
           ? UI_THEME.accentYellow
-          : activeBoss.phase === 2
+          : bossHud.phase === 2
             ? UI_THEME.accentRed
             : UI_THEME.accentOrange;
 
@@ -6564,22 +6548,22 @@ export class GameScene extends Phaser.Scene {
       ug.lineStyle(2, 0xffffff, 0.85);
       ug.lineBetween(bx + bw / 2, by - 2, bx + bw / 2, by + bh + 2);
 
-      this.bossHudTitle.setText(`${activeBoss.displayName}  ·  ${activeBoss.phase === 2 ? 'PHASE II' : 'PHASE I'}`);
-      this.bossHudTitle.setColor(activeBoss.phase === 2 ? UI_THEME.accentRedHex : UI_THEME.textPrimary);
+      this.bossHudTitle.setText(`${bossHud.displayName}  ·  ${bossHud.phase === 2 ? 'PHASE II' : 'PHASE I'}`);
+      this.bossHudTitle.setColor(bossHud.phase === 2 ? UI_THEME.accentRedHex : UI_THEME.textPrimary);
       this.bossHudTitle.setVisible(true);
 
-      const baseDr = activeBoss.bossTier === 'final' ? 30 : 20;
-      const shieldDr = activeBoss.bossTier === 'final' ? 60 : 50;
-      const status = activeBoss.paralyzeTimer > 0
+      const baseDr = bossHud.bossTier === 'final' ? 30 : 20;
+      const shieldDr = bossHud.bossTier === 'final' ? 60 : 50;
+      const status = bossHud.paralyzed
         ? '⚡ 瘫痪破防（易伤 +25%）'
-        : activeBoss.shielded
+        : bossHud.shielded
           ? `⛨ 护盾减伤 -${shieldDr}%`
-          : `${Math.ceil(activeBoss.hp)} / ${activeBoss.maxHp}（减伤 -${baseDr}%）`;
+          : `${Math.ceil(bossHud.hp)} / ${bossHud.maxHp}（减伤 -${baseDr}%）`;
       this.bossHudStatus.setText(status);
       this.bossHudStatus.setColor(
-        activeBoss.paralyzeTimer > 0
+        bossHud.paralyzed
           ? UI_THEME.accentCyanHex
-          : activeBoss.shielded
+          : bossHud.shielded
             ? UI_THEME.accentYellowHex
             : UI_THEME.textSecondary
       );
