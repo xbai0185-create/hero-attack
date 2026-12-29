@@ -3,7 +3,7 @@ import { Player } from '../objects/Player';
 import type { BossChapterDef, DifficultyId, GameSettings } from '../types/game';
 import { sound } from '../utils/audio';
 import { applyQualityMode, applyResponsiveCamera, setMobileJoystickEnabled } from '../utils/device';
-import { coopNet } from '../utils/network';
+import { coopNet, generateRoomCode, isValidRoomCode, normalizeRoomCode } from '../utils/network';
 import {
   BOSS_CHAPTERS,
   DEFAULT_SETTINGS,
@@ -43,6 +43,7 @@ export class MenuScene extends Phaser.Scene {
   private settings: GameSettings = { ...DEFAULT_SETTINGS };
   private overlayObjects: Phaser.GameObjects.GameObject[] = [];
   private modalObjects: Phaser.GameObjects.GameObject[] = [];
+  private joinDomOverlay: HTMLDivElement | null = null;
   private heroNameLabel!: Phaser.GameObjects.Text;
   private heroSubLabel!: Phaser.GameObjects.Text;
   private bestWaveLabel!: Phaser.GameObjects.Text;
@@ -70,6 +71,7 @@ export class MenuScene extends Phaser.Scene {
     this.scale.on('resize', refreshView);
     this.events.once('shutdown', () => {
       this.scale.off('resize', refreshView);
+      this.removeJoinDomOverlay();
     });
 
     this.buildMainLayout();
@@ -179,7 +181,23 @@ export class MenuScene extends Phaser.Scene {
     }).setOrigin(0.5);
   }
 
+  /** 创建全屏点击拦截层，防止弹窗/覆盖层背后按钮被误触穿透 */
+  private createInputBlocker(depth: number): Phaser.GameObjects.Zone {
+    return this.add.zone(GAME_WIDTH / 2, GAME_HEIGHT / 2, 7280, 6720)
+      .setOrigin(0.5)
+      .setDepth(depth)
+      .setInteractive();
+  }
+
+  private removeJoinDomOverlay(): void {
+    if (this.joinDomOverlay) {
+      this.joinDomOverlay.remove();
+      this.joinDomOverlay = null;
+    }
+  }
+
   private clearModal(): void {
+    this.removeJoinDomOverlay();
     for (const o of this.modalObjects) o.destroy();
     this.modalObjects = [];
   }
@@ -190,11 +208,44 @@ export class MenuScene extends Phaser.Scene {
     this.overlayObjects = [];
   }
 
+  private bindCoopEvents(roomCode: string): void {
+    coopNet.onStatus = (text) => {
+      if (this.scene.isActive() && coopNet.busy) {
+        this.openMultiplayerLobby(text, false);
+      }
+    };
+    coopNet.onLobbyUpdate = () => {
+      if (this.scene.isActive() && coopNet.role !== 'solo') {
+        this.openRoomView(coopNet.roomCode || roomCode, false);
+      }
+    };
+    coopNet.onGameStart = (selectedGame, players, difficulty) => {
+      coopNet.onStatus = undefined;
+      coopNet.onLobbyUpdate = undefined;
+      coopNet.onGameStart = undefined;
+      coopNet.onError = undefined;
+      this.removeJoinDomOverlay();
+      this.scene.start('GameScene', {
+        endless: true,
+        coopRole: coopNet.role,
+        coopPlayers: players.length,
+        selectedGame,
+        difficulty: difficulty ?? this.selectedDifficulty
+      });
+    };
+    coopNet.onError = (err) => {
+      if (this.scene.isActive()) {
+        this.openMultiplayerLobby(err, true);
+      }
+    };
+  }
+
   /** 多人游戏大厅：先创建或加入房间（PeerJS 免服务器房间号联机） */
-  private openMultiplayerLobby(statusMsg?: string): void {
+  private openMultiplayerLobby(statusMsg?: string, isError = false): void {
     this.clearModal();
     this.heroG.setVisible(false);
 
+    this.modalObjects.push(this.createInputBlocker(44));
     const bg = this.add.graphics().setDepth(45);
     bg.fillStyle(UI_THEME.backdrop, 0.84);
     bg.fillRect(-3000, -3000, 7280, 6720);
@@ -217,54 +268,51 @@ export class MenuScene extends Phaser.Scene {
       fontFamily: f, fontSize: '20px', fontStyle: 'bold', color: UI_THEME.accentOrangeHex
     }).setOrigin(0.5).setDepth(47);
 
+    const descColor = isError
+      ? '#f87171'
+      : statusMsg
+        ? UI_THEME.accentYellowHex
+        : UI_THEME.textSecondary;
     const desc = this.add.text(
       GAME_WIDTH / 2, my + 98,
-      statusMsg ?? '最多 4 人合作 · 房主创建房间分享房间号，进房后选择「英雄突围」开打',
-      { fontFamily: f, fontSize: '13px', color: statusMsg ? UI_THEME.accentYellowHex : UI_THEME.textSecondary }
+      statusMsg ?? '最多 4 人合作 · 房主创建房间分享邀请码，加入后选择「英雄突围」开打',
+      { fontFamily: f, fontSize: '13px', color: descColor, align: 'center', wordWrap: { width: 500 } }
     ).setOrigin(0.5).setDepth(47);
 
-    const bindNetEvents = (roomCode: string) => {
-      coopNet.onLobbyUpdate = () => this.openRoomView(roomCode, false);
-      coopNet.onGameStart = (selectedGame, players) => {
-        coopNet.onLobbyUpdate = undefined;
-        coopNet.onGameStart = undefined;
-        coopNet.onError = undefined;
-        this.scene.start('GameScene', {
-          endless: true,
-          coopRole: coopNet.role,
-          coopPlayers: players.length,
-          selectedGame,
-          difficulty: this.selectedDifficulty
-        });
-      };
-      coopNet.onError = (err) => {
-        this.openMultiplayerLobby(`联机提示：${err}`);
-      };
-    };
+    const busy = coopNet.busy;
 
-    const createBtn = createIndustrialButton(this, GAME_WIDTH / 2 - 124, my + 186, 224, 92, '创建房间\n(生成房间号)', 'warning', () => {
-      sound.unlock();
-      sound.buy();
-      const code = String(Math.floor(1000 + Math.random() * 9000));
-      bindNetEvents(code);
-      this.openMultiplayerLobby(`正在创建房间 ${code}…`);
-      coopNet.createRoom(code).then(() => {
-        this.openRoomView(code, false);
-      }).catch(() => {});
-    }, { fontSize: 16, depth: 48 });
+    const createBtn = createIndustrialButton(
+      this, GAME_WIDTH / 2 - 124, my + 186, 224, 92,
+      busy ? '正在处理…' : '创建房间\n(生成 6 位邀请码)',
+      busy ? 'ghost' : 'warning',
+      () => {
+        if (coopNet.busy) return;
+        sound.unlock();
+        sound.buy();
+        const code = generateRoomCode();
+        this.bindCoopEvents(code);
+        this.openMultiplayerLobby(`正在创建房间 ${code}…`, false);
+        coopNet.createRoom(code, this.selectedHeroId, this.selectedDifficulty).then((actualCode) => {
+          if (this.scene.isActive() && coopNet.role === 'host') {
+            this.openRoomView(actualCode, false);
+          }
+        }).catch(() => {});
+      },
+      { fontSize: 16, depth: 48 }
+    );
 
-    const joinBtn = createIndustrialButton(this, GAME_WIDTH / 2 + 124, my + 186, 224, 92, '加入房间\n(输入 4 位房间号)', 'info', () => {
-      sound.unlock();
-      sound.pickup();
-      const raw = window.prompt('请输入房主分享的 4 位房间号：', '');
-      const code = raw?.trim();
-      if (!code) return;
-      bindNetEvents(code);
-      this.openMultiplayerLobby(`正在加入房间 ${code}…`);
-      coopNet.joinRoom(code).then(() => {
-        this.openRoomView(code, false);
-      }).catch(() => {});
-    }, { fontSize: 15, depth: 48 });
+    const joinBtn = createIndustrialButton(
+      this, GAME_WIDTH / 2 + 124, my + 186, 224, 92,
+      busy ? '请稍候…' : '加入房间\n(输入房间邀请码)',
+      busy ? 'ghost' : 'info',
+      () => {
+        if (coopNet.busy) return;
+        sound.unlock();
+        sound.pickup();
+        this.openJoinRoomDialog();
+      },
+      { fontSize: 15, depth: 48 }
+    );
 
     const backBtn = createIndustrialButton(this, GAME_WIDTH / 2, my + 294, 180, 44, '返回主菜单', 'ghost', () => {
       coopNet.disconnect();
@@ -275,19 +323,157 @@ export class MenuScene extends Phaser.Scene {
     this.modalObjects.push(title, desc, createBtn.container, joinBtn.container, backBtn.container);
   }
 
-  /** 联机房间界面：显示真实房间号、在线人数、选择游戏（英雄突围）与开始按钮 */
-  private openRoomView(roomCode: string, copied = false): void {
+  /** 内嵌 DOM 输入弹窗（替代 window.prompt，兼容移动端与 WebView） */
+  private openJoinRoomDialog(): void {
+    this.removeJoinDomOverlay();
+    const wrap = document.createElement('div');
+    wrap.style.cssText = [
+      'position:fixed',
+      'inset:0',
+      'z-index:9999',
+      'display:flex',
+      'align-items:center',
+      'justify-content:center',
+      'background:rgba(9,9,11,0.72)',
+      'padding:16px'
+    ].join(';');
+
+    const card = document.createElement('div');
+    card.style.cssText = [
+      'width:min(380px,100%)',
+      'background:#18181b',
+      'border:1px solid #3f3f46',
+      'border-top:3px solid #38bdf8',
+      'border-radius:6px',
+      'padding:20px',
+      'color:#f4f4f5',
+      'font-family:system-ui,-apple-system,sans-serif',
+      'box-shadow:0 20px 50px rgba(0,0,0,0.55)'
+    ].join(';');
+
+    const title = document.createElement('div');
+    title.textContent = '加入多人房间';
+    title.style.cssText = 'font-size:18px;font-weight:700;margin-bottom:8px;color:#38bdf8;';
+
+    const hint = document.createElement('div');
+    hint.textContent = '请输入房主分享的房间邀请码（例如 A8K92P）';
+    hint.style.cssText = 'font-size:13px;color:#a1a1aa;margin-bottom:14px;';
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.maxLength = 8;
+    input.placeholder = '输入邀请码';
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.style.cssText = [
+      'width:100%',
+      'box-sizing:border-box',
+      'padding:12px 14px',
+      'font-size:20px',
+      'font-weight:700',
+      'letter-spacing:4px',
+      'text-transform:uppercase',
+      'text-align:center',
+      'color:#fde047',
+      'background:#09090b',
+      'border:1px solid #52525b',
+      'border-radius:4px',
+      'outline:none'
+    ].join(';');
+
+    const errText = document.createElement('div');
+    errText.style.cssText = 'min-height:18px;font-size:12px;color:#f87171;margin:8px 0 14px;text-align:center;';
+
+    const btnRow = document.createElement('div');
+    btnRow.style.cssText = 'display:flex;gap:10px;';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = '取消';
+    cancelBtn.style.cssText = [
+      'flex:1',
+      'padding:10px 0',
+      'font-size:14px',
+      'font-weight:600',
+      'color:#e4e4e7',
+      'background:#27272a',
+      'border:1px solid #3f3f46',
+      'border-radius:4px',
+      'cursor:pointer'
+    ].join(';');
+
+    const okBtn = document.createElement('button');
+    okBtn.type = 'button';
+    okBtn.textContent = '加入房间';
+    okBtn.style.cssText = [
+      'flex:1',
+      'padding:10px 0',
+      'font-size:14px',
+      'font-weight:700',
+      'color:#09090b',
+      'background:#38bdf8',
+      'border:none',
+      'border-radius:4px',
+      'cursor:pointer'
+    ].join(';');
+
+    const submit = () => {
+      if (coopNet.busy) return;
+      const code = normalizeRoomCode(input.value);
+      if (!isValidRoomCode(code)) {
+        errText.textContent = '房间号格式不正确，请输入 4–8 位字母或数字';
+        input.focus();
+        return;
+      }
+      this.removeJoinDomOverlay();
+      this.bindCoopEvents(code);
+      this.openMultiplayerLobby(`正在加入房间 ${code}…`, false);
+      coopNet.joinRoom(code, undefined, this.selectedHeroId).then(() => {
+        if (this.scene.isActive() && coopNet.role === 'guest') {
+          this.openRoomView(code, false);
+        }
+      }).catch(() => {});
+    };
+
+    cancelBtn.addEventListener('click', () => {
+      this.removeJoinDomOverlay();
+    });
+    okBtn.addEventListener('click', submit);
+    input.addEventListener('input', () => {
+      input.value = normalizeRoomCode(input.value);
+      errText.textContent = '';
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submit();
+      } else if (e.key === 'Escape') {
+        this.removeJoinDomOverlay();
+      }
+    });
+
+    btnRow.append(cancelBtn, okBtn);
+    card.append(title, hint, input, errText, btnRow);
+    wrap.append(card);
+    document.body.append(wrap);
+    this.joinDomOverlay = wrap;
+    setTimeout(() => input.focus(), 20);
+  }
+
+  /** M2 多人合作大厅：显示房间代码、4 人槽位、准备状态与房主开始校验 */
+  private openRoomView(roomCode: string, copied = false, noticeMsg?: string): void {
     this.clearModal();
     this.heroG.setVisible(false);
 
+    this.modalObjects.push(this.createInputBlocker(44));
     const bg = this.add.graphics().setDepth(45);
     bg.fillStyle(UI_THEME.backdrop, 0.86);
     bg.fillRect(-3000, -3000, 7280, 6720);
 
-    const mx = GAME_WIDTH / 2 - 340;
-    const my = 128;
-    const mw = 680;
-    const mh = 464;
+    const mx = GAME_WIDTH / 2 - 350;
+    const my = 114;
+    const mw = 700;
+    const mh = 492;
     drawIndustrialPanel(bg, mx, my, mw, mh, {
       fill: UI_THEME.panel,
       border: UI_THEME.borderStrong,
@@ -299,85 +485,164 @@ export class MenuScene extends Phaser.Scene {
 
     const f = UI_THEME.font;
     const isHost = coopNet.role === 'host';
-    const title = this.add.text(mx + 28, my + 27, isHost ? '联机房间（房主）' : '联机房间（已加入）', {
-      fontFamily: f, fontSize: '19px', fontStyle: 'bold', color: UI_THEME.accentCyanHex
+    const me = coopNet.getMyPlayer();
+    const myReady = Boolean(me?.isReady);
+    const allReady = coopNet.areAllPlayersReady();
+    const diffDef = DIFFICULTY_POOL.find(d => d.id === coopNet.selectedDifficulty) ?? DIFFICULTY_POOL[0];
+
+    const title = this.add.text(mx + 28, my + 27, '多人合作大厅', {
+      fontFamily: f, fontSize: '20px', fontStyle: 'bold', color: UI_THEME.accentCyanHex
     }).setOrigin(0, 0.5).setDepth(47);
 
-    const codeLabel = this.add.text(GAME_WIDTH / 2 - 64, my + 98, `房间号：${roomCode}`, {
-      fontFamily: f, fontSize: '28px', fontStyle: 'bold', color: UI_THEME.accentYellowHex
+    const modeBadge = this.add.text(mx + mw - 28, my + 27, `英雄突围  ·  ${diffDef.name}`, {
+      fontFamily: f, fontSize: '13px', fontStyle: 'bold', color: UI_THEME.textSecondary
+    }).setOrigin(1, 0.5).setDepth(47);
+
+    const codeLabel = this.add.text(GAME_WIDTH / 2 - 72, my + 90, `房间代码：${roomCode}`, {
+      fontFamily: f, fontSize: '26px', fontStyle: 'bold', color: UI_THEME.accentYellowHex
     }).setOrigin(0.5).setDepth(47);
 
     const copyBtn = createIndustrialButton(
-      this, GAME_WIDTH / 2 + 128, my + 98, 136, 40,
+      this, GAME_WIDTH / 2 + 128, my + 90, 136, 38,
       copied ? '已复制 ✓' : '复制房间号',
       copied ? 'info' : 'secondary',
       () => {
         sound.unlock();
         sound.pickup();
         navigator.clipboard?.writeText(roomCode).catch(() => {});
-        this.openRoomView(roomCode, true);
+        this.openRoomView(roomCode, true, noticeMsg);
       },
       { fontSize: 14, depth: 48 }
     );
 
-    const pickLbl = this.add.text(mx + 36, my + 162, '当前选择游戏：', {
-      fontFamily: f, fontSize: '14px', fontStyle: 'bold', color: UI_THEME.textSecondary
-    }).setOrigin(0, 0.5).setDepth(47);
+    // 4 个固定玩家槽位（玩家 1–4）
+    const slotG = this.add.graphics().setDepth(46);
+    const slotObjects: Phaser.GameObjects.GameObject[] = [slotG];
+    const slotX = mx + 36;
+    const slotW = mw - 72;
+    const slotH = 54;
+    const slotGap = 10;
+    const slotStartY = my + 132;
 
-    const heroBreakBtn = createIndustrialButton(
-      this, GAME_WIDTH / 2 - 154, my + 242, 286, 108,
-      '英雄突围  ● 已选中\n合作生存 · 共享经验 · 倒地拉人',
-      'primary',
+    for (let seat = 1; seat <= 4; seat++) {
+      const sy = slotStartY + (seat - 1) * (slotH + slotGap);
+      const p = coopNet.players.find(item => item.seat === seat);
+
+      if (p) {
+        const isMe = p.id === coopNet.myId;
+        slotG.fillStyle(isMe ? 0x1e293b : UI_THEME.panelInner, 0.96);
+        slotG.lineStyle(1.5, p.isReady ? 0x4ade80 : UI_THEME.borderStrong, 0.9);
+        slotG.fillRect(slotX, sy, slotW, slotH);
+        slotG.strokeRect(slotX, sy, slotW, slotH);
+
+        const roleText = p.isHost ? '房主' : '玩家';
+        const roleColor = p.isHost ? UI_THEME.accentOrangeHex : UI_THEME.accentCyanHex;
+        const heroDef = HERO_POOL.find(h => h.id === p.characterId) ?? HERO_POOL[0];
+
+        const nameTxt = this.add.text(slotX + 20, sy + slotH / 2, `${p.name}${isMe ? '（我）' : ''}`, {
+          fontFamily: f, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.textPrimary
+        }).setOrigin(0, 0.5).setDepth(47);
+
+        const heroTxt = this.add.text(slotX + 250, sy + slotH / 2, heroDef.name, {
+          fontFamily: f, fontSize: '13px', color: UI_THEME.textSecondary
+        }).setOrigin(0, 0.5).setDepth(47);
+
+        const roleTxt = this.add.text(slotX + 390, sy + slotH / 2, roleText, {
+          fontFamily: f, fontSize: '14px', fontStyle: 'bold', color: roleColor
+        }).setOrigin(0.5).setDepth(47);
+
+        const readyTxt = this.add.text(
+          slotX + slotW - 24, sy + slotH / 2,
+          p.isReady ? '已准备' : '未准备',
+          {
+            fontFamily: f,
+            fontSize: '15px',
+            fontStyle: 'bold',
+            color: p.isReady ? UI_THEME.accentGreenHex : UI_THEME.accentYellowHex
+          }
+        ).setOrigin(1, 0.5).setDepth(47);
+
+        slotObjects.push(nameTxt, heroTxt, roleTxt, readyTxt);
+      } else {
+        slotG.fillStyle(UI_THEME.bgDeep, 0.65);
+        slotG.lineStyle(1, UI_THEME.border, 0.5);
+        slotG.fillRect(slotX, sy, slotW, slotH);
+        slotG.strokeRect(slotX, sy, slotW, slotH);
+
+        const emptyName = this.add.text(slotX + 20, sy + slotH / 2, `玩家 ${seat}`, {
+          fontFamily: f, fontSize: '15px', color: UI_THEME.textMuted
+        }).setOrigin(0, 0.5).setDepth(47);
+
+        const emptyTag = this.add.text(slotX + slotW - 24, sy + slotH / 2, '空位', {
+          fontFamily: f, fontSize: '14px', color: UI_THEME.textMuted
+        }).setOrigin(1, 0.5).setDepth(47);
+
+        slotObjects.push(emptyName, emptyTag);
+      }
+    }
+
+    const statusText = noticeMsg
+      ? noticeMsg
+      : allReady
+        ? (isHost ? `当前人数 ${coopNet.playerCount}/4 · 全员已准备，可以开始游戏！` : `当前人数 ${coopNet.playerCount}/4 · 全员已准备，等待房主开始…`)
+        : `当前人数 ${coopNet.playerCount}/4 · 等待所有玩家准备…`;
+
+    const statusColor = noticeMsg
+      ? '#f87171'
+      : allReady
+        ? UI_THEME.accentGreenHex
+        : UI_THEME.accentYellowHex;
+
+    const note = this.add.text(GAME_WIDTH / 2, my + 398, statusText, {
+      fontFamily: f, fontSize: '13px', fontStyle: 'bold', color: statusColor
+    }).setOrigin(0.5).setDepth(47);
+
+    const leaveBtn = createIndustrialButton(
+      this, GAME_WIDTH / 2 - 208, my + 448, 172, 46,
+      isHost ? '解散房间' : '退出房间',
+      'secondary',
       () => {
         sound.unlock();
-        sound.pickup();
-      },
-      { fontSize: 15, selected: true, depth: 48 }
-    );
-
-    const moreGamesBtn = createIndustrialButton(
-      this, GAME_WIDTH / 2 + 154, my + 242, 286, 108,
-      '更多多人游戏\n（敬请期待）',
-      'ghost',
-      () => {
-        sound.unlock();
-        sound.pickup();
+        coopNet.disconnect();
+        this.openMultiplayerLobby();
       },
       { fontSize: 15, depth: 48 }
     );
 
-    const playerNames = coopNet.players.length > 0
-      ? coopNet.players.map(p => p.name).join('   ·   ')
-      : (isHost ? '房主 (P1)' : '等待同步…');
-    const note = this.add.text(
-      GAME_WIDTH / 2, my + 344,
-      `房间人数 (${coopNet.playerCount}/4)：${playerNames}`,
-      { fontFamily: f, fontSize: '13px', color: UI_THEME.accentGreenHex }
-    ).setOrigin(0.5).setDepth(47);
-
-    const leaveBtn = createIndustrialButton(this, GAME_WIDTH / 2 - 116, my + 408, 196, 46, isHost ? '解散房间' : '退出房间', 'secondary', () => {
-      sound.unlock();
-      coopNet.disconnect();
-      this.openMultiplayerLobby();
-    }, { fontSize: 15, depth: 48 });
-
-    const startBtn = createIndustrialButton(
-      this, GAME_WIDTH / 2 + 116, my + 408, 196, 46,
-      isHost ? '开始游戏 →' : '等待房主开始…',
-      isHost ? 'warning' : 'ghost',
+    const readyBtn = createIndustrialButton(
+      this, GAME_WIDTH / 2, my + 448, 196, 46,
+      myReady ? '取消准备' : '准备',
+      myReady ? 'info' : 'primary',
       () => {
-        if (!isHost) return;
         sound.unlock();
-        sound.buy();
-        coopNet.startGame();
+        sound.pickup();
+        coopNet.toggleReady();
       },
       { fontSize: 16, depth: 48 }
     );
 
+    const startBtn = createIndustrialButton(
+      this, GAME_WIDTH / 2 + 208, my + 448, 172, 46,
+      isHost ? '开始游戏 →' : '等待房主开始…',
+      isHost && allReady ? 'warning' : 'ghost',
+      () => {
+        if (!isHost) return;
+        if (!coopNet.areAllPlayersReady()) {
+          sound.unlock();
+          this.openRoomView(roomCode, copied, '还有玩家未准备，无法开始游戏');
+          return;
+        }
+        sound.unlock();
+        sound.buy();
+        coopNet.startGame(this.selectedDifficulty);
+      },
+      { fontSize: 15, depth: 48 }
+    );
+
     this.modalObjects.push(
-      title, codeLabel, copyBtn.container, pickLbl,
-      heroBreakBtn.container, moreGamesBtn.container,
-      note, leaveBtn.container, startBtn.container
+      title, modeBadge, codeLabel, copyBtn.container,
+      ...slotObjects,
+      note, leaveBtn.container, readyBtn.container, startBtn.container
     );
   }
 
@@ -388,6 +653,7 @@ export class MenuScene extends Phaser.Scene {
     this.clearOverlay();
     this.heroG.setVisible(false);
 
+    this.overlayObjects.push(this.createInputBlocker(29));
     const bg = this.add.graphics().setDepth(30);
     bg.fillStyle(UI_THEME.bgDeep, 1);
     bg.fillRect(-3000, -3000, 7280, 6720);
@@ -535,6 +801,7 @@ export class MenuScene extends Phaser.Scene {
 
     const f = UI_THEME.font;
 
+    this.modalObjects.push(this.createInputBlocker(49));
     const bg = this.add.graphics().setDepth(50);
     bg.fillStyle(UI_THEME.backdrop, 0.84);
     bg.fillRect(-3000, -3000, 7280, 6720);
@@ -656,6 +923,7 @@ export class MenuScene extends Phaser.Scene {
     this.clearOverlay();
     this.heroG.setVisible(false);
 
+    this.overlayObjects.push(this.createInputBlocker(29));
     const g = this.add.graphics().setDepth(30);
     g.fillStyle(UI_THEME.bgDeep, 1);
     g.fillRect(-3000, -3000, 7280, 6720);
@@ -824,6 +1092,7 @@ export class MenuScene extends Phaser.Scene {
     this.clearOverlay();
     this.heroG.setVisible(false);
 
+    this.overlayObjects.push(this.createInputBlocker(29));
     const g = this.add.graphics().setDepth(30);
     g.fillStyle(UI_THEME.backdrop, 0.86);
     g.fillRect(-3000, -3000, 7280, 6720);

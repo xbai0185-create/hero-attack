@@ -30,12 +30,12 @@ export const ARENA_RECT = {
 export const WORLD_SAFE_HALF_W = 1800;
 export const WORLD_SAFE_HALF_H = 1200;
 export const WORLD_WARN_BAND = 260;
-export const MAX_ENEMIES_HARD_CAP = 350;
-export const MAX_ENEMIES_ENDLESS_CAP = 850;
+export const MAX_ENEMIES_HARD_CAP = 320;
+export const MAX_ENEMIES_ENDLESS_CAP = 480;
 
 export function getHardEnemyCap(wave: number): number {
   if (wave <= 20) return MAX_ENEMIES_HARD_CAP;
-  return Math.min(MAX_ENEMIES_ENDLESS_CAP, MAX_ENEMIES_HARD_CAP + (wave - 20) * 50);
+  return Math.min(MAX_ENEMIES_ENDLESS_CAP, MAX_ENEMIES_HARD_CAP + (wave - 20) * 20);
 }
 
 export const MAX_DT = 0.05;
@@ -382,17 +382,17 @@ export const PHASE1_CONFIG = {
     minWave: 5,
     auraRadius: 160,
     nonLightningDmgMult: 0.65,
-    scanInterval: 0.12
+    scanInterval: 0.2
   },
-  /** 性能护栏（W16+ 高密度连锁优化） */
+  /** 性能护栏（W16+ / W25+ 高密度连锁与联机优化） */
   caps: {
-    maxParticles: 260,
+    maxParticles: 180,
     maxLightnings: 36,
     maxBeams: 24,
     maxSlashes: 24,
     maxKillRings: 24,
-    maxFloatTexts: 42,
-    maxNewFloatTextsPerFrame: 6
+    maxFloatTexts: 32,
+    maxNewFloatTextsPerFrame: 4
   }
 } as const;
 

@@ -703,7 +703,8 @@ export class Enemy {
     g.fillEllipse(this.x, this.y + this.r + 5, this.r * 1.72, this.type === 'boss' ? 22 : 11);
 
     const strokeCol = flashed ? 0xffbe3b : 0x334155;
-    const fillCol = flashed ? 0xffffff : this.color;
+    const fillCol = this.color;
+    const flashOverlayAlpha = 0.45;
 
     if (this.type === 'boss') {
       const isFinal = this.bossTier === 'final';
@@ -744,20 +745,23 @@ export class Enemy {
       g.fillRoundedRect(cx - rx, cy - ry, rx * 2, ry * 1.9, isFinal ? 26 : 20);
       g.strokeRoundedRect(cx - rx, cy - ry, rx * 2, ry * 1.9, isFinal ? 26 : 20);
 
-      if (!flashed) {
-        // 小犄角
-        g.fillStyle(ringCol, 1);
-        g.fillTriangle(cx - 22, cy - ry + 2, cx - 10, cy - ry - (isFinal ? 18 : 11), cx, cy - ry + 2);
-        g.fillTriangle(cx + 22, cy - ry + 2, cx + 10, cy - ry - (isFinal ? 18 : 11), cx, cy - ry + 2);
-        // 发光面罩
-        g.fillStyle(0x1e293b, 1);
-        g.fillRoundedRect(cx - rx * 0.72, cy - 13, rx * 1.44, 24, 9);
-        g.fillStyle(ringCol, 1);
-        g.fillRoundedRect(cx - 24, cy - 6, 16, 10, 4);
-        g.fillRoundedRect(cx + 8, cy - 6, 16, 10, 4);
-        // 格栅嘴
-        g.lineStyle(3, ringCol, 1);
-        g.lineBetween(cx - 16, cy + 20, cx + 16, cy + 20);
+      // 小犄角
+      g.fillStyle(ringCol, 1);
+      g.fillTriangle(cx - 22, cy - ry + 2, cx - 10, cy - ry - (isFinal ? 18 : 11), cx, cy - ry + 2);
+      g.fillTriangle(cx + 22, cy - ry + 2, cx + 10, cy - ry - (isFinal ? 18 : 11), cx, cy - ry + 2);
+      // 发光面罩
+      g.fillStyle(0x1e293b, 1);
+      g.fillRoundedRect(cx - rx * 0.72, cy - 13, rx * 1.44, 24, 9);
+      g.fillStyle(ringCol, 1);
+      g.fillRoundedRect(cx - 24, cy - 6, 16, 10, 4);
+      g.fillRoundedRect(cx + 8, cy - 6, 16, 10, 4);
+      // 格栅嘴
+      g.lineStyle(3, ringCol, 1);
+      g.lineBetween(cx - 16, cy + 20, cx + 16, cy + 20);
+
+      if (flashed) {
+        g.fillStyle(0xffffff, flashOverlayAlpha);
+        g.fillRoundedRect(cx - rx, cy - ry, rx * 2, ry * 1.9, isFinal ? 26 : 20);
       }
 
       // 瘫痪状态电火花提示
@@ -781,12 +785,14 @@ export class Enemy {
       g.lineStyle(2.8, strokeCol, 1);
       g.fillRoundedRect(cx - rx, cy - ry * 0.9, rx * 2, ry * 1.8, 12);
       g.strokeRoundedRect(cx - rx, cy - ry * 0.9, rx * 2, ry * 1.8, 12);
-      if (!flashed) {
-        g.fillStyle(0x334155, 1);
-        g.fillRoundedRect(cx - 15, cy - 7, 30, 11, 5);
-        g.fillStyle(this.eyeColor, 1);
-        g.fillRoundedRect(cx - 10, cy - 4, 7, 5, 2);
-        g.fillRoundedRect(cx + 3, cy - 4, 7, 5, 2);
+      g.fillStyle(0x334155, 1);
+      g.fillRoundedRect(cx - 15, cy - 7, 30, 11, 5);
+      g.fillStyle(this.eyeColor, 1);
+      g.fillRoundedRect(cx - 10, cy - 4, 7, 5, 2);
+      g.fillRoundedRect(cx + 3, cy - 4, 7, 5, 2);
+      if (flashed) {
+        g.fillStyle(0xffffff, flashOverlayAlpha);
+        g.fillRoundedRect(cx - rx, cy - ry * 0.9, rx * 2, ry * 1.8, 12);
       }
       this.drawStatusOverlays(g, cx, cy, animT);
       return;
@@ -795,7 +801,7 @@ export class Enemy {
     if (this.type === 'bomber') {
       const arming = this.fuseState === 'arming';
       const pulse = arming ? 0.5 + Math.sin(animT * 36) * 0.5 : 0.25 + Math.sin(animT * 8) * 0.2;
-      const bodyCol = flashed ? 0xffffff : arming && pulse > 0.65 ? 0xff4757 : this.color;
+      const bodyCol = arming && pulse > 0.65 ? 0xff4757 : this.color;
 
       // 电容外圈警告光
       g.fillStyle(0xff4757, arming ? 0.22 : 0.09);
@@ -806,17 +812,19 @@ export class Enemy {
       g.lineStyle(2.8, arming ? 0xfef08a : 0x7c2d12, 1);
       g.fillCircle(cx, cy, rx * 0.96);
       g.strokeCircle(cx, cy, rx * 0.96);
-      if (!flashed) {
-        // 顶部引信棒
-        g.lineStyle(3, 0x334155, 1);
-        g.lineBetween(cx, cy - ry * 0.9, cx, cy - ry - 7);
-        g.fillStyle(arming ? 0xfef08a : 0xff1e42, 1);
-        g.fillCircle(cx, cy - ry - 9, arming ? 5 : 3.5);
-        // 电容芯灯
-        g.fillStyle(0x1e293b, 1);
-        g.fillRoundedRect(cx - 9, cy - 5, 18, 10, 4);
-        g.fillStyle(arming ? 0xfef08a : 0xff1e42, 1);
-        g.fillCircle(cx, cy, 4);
+      // 顶部引信棒
+      g.lineStyle(3, 0x334155, 1);
+      g.lineBetween(cx, cy - ry * 0.9, cx, cy - ry - 7);
+      g.fillStyle(arming ? 0xfef08a : 0xff1e42, 1);
+      g.fillCircle(cx, cy - ry - 9, arming ? 5 : 3.5);
+      // 电容芯灯
+      g.fillStyle(0x1e293b, 1);
+      g.fillRoundedRect(cx - 9, cy - 5, 18, 10, 4);
+      g.fillStyle(arming ? 0xfef08a : 0xff1e42, 1);
+      g.fillCircle(cx, cy, 4);
+      if (flashed) {
+        g.fillStyle(0xffffff, flashOverlayAlpha);
+        g.fillCircle(cx, cy, rx * 0.96);
       }
       this.drawStatusOverlays(g, cx, cy, animT);
       return;
@@ -842,11 +850,20 @@ export class Enemy {
       g.fillPath();
       g.strokePath();
 
-      if (!flashed) {
-        g.fillStyle(0x0c4a6e, 1);
-        g.fillCircle(cx, cy, 8);
-        g.fillStyle(0x38bdf8, 1);
-        g.fillCircle(cx, cy, 4.5);
+      g.fillStyle(0x0c4a6e, 1);
+      g.fillCircle(cx, cy, 8);
+      g.fillStyle(0x38bdf8, 1);
+      g.fillCircle(cx, cy, 4.5);
+
+      if (flashed) {
+        g.fillStyle(0xffffff, flashOverlayAlpha);
+        g.beginPath();
+        g.moveTo(cx, cy - ry * 1.15);
+        g.lineTo(cx + rx * 1.05, cy);
+        g.lineTo(cx, cy + ry * 1.15);
+        g.lineTo(cx - rx * 1.05, cy);
+        g.closePath();
+        g.fillPath();
       }
       this.drawStatusOverlays(g, cx, cy, animT);
       return;
@@ -857,12 +874,14 @@ export class Enemy {
       g.lineStyle(2.6, strokeCol, 1);
       g.fillEllipse(cx, cy, rx * 2.1, ry * 1.8);
       g.strokeEllipse(cx, cy, rx * 2.1, ry * 1.8);
-      if (!flashed) {
-        g.fillStyle(0x1e293b, 1);
-        g.fillRoundedRect(cx - 10, cy - 5, 20, 9, 4);
-        g.fillStyle(this.eyeColor, 1);
-        g.fillCircle(cx - 4.5, cy - 0.5, 2.8);
-        g.fillCircle(cx + 4.5, cy - 0.5, 2.8);
+      g.fillStyle(0x1e293b, 1);
+      g.fillRoundedRect(cx - 10, cy - 5, 20, 9, 4);
+      g.fillStyle(this.eyeColor, 1);
+      g.fillCircle(cx - 4.5, cy - 0.5, 2.8);
+      g.fillCircle(cx + 4.5, cy - 0.5, 2.8);
+      if (flashed) {
+        g.fillStyle(0xffffff, flashOverlayAlpha);
+        g.fillEllipse(cx, cy, rx * 2.1, ry * 1.8);
       }
       this.drawStatusOverlays(g, cx, cy, animT);
       return;
@@ -878,12 +897,14 @@ export class Enemy {
     g.lineStyle(2.6, strokeCol, 1);
     g.fillEllipse(cx, cy, rx * 2, ry * 2);
     g.strokeEllipse(cx, cy, rx * 2, ry * 2);
-    if (!flashed) {
-      g.fillStyle(0x1e293b, 1);
-      g.fillRoundedRect(cx - 11, cy - 5, 22, 10, 5);
-      g.fillStyle(this.eyeColor, 1);
-      g.fillEllipse(cx - 5, cy, 6.4, 4.8);
-      g.fillEllipse(cx + 5, cy, 6.4, 4.8);
+    g.fillStyle(0x1e293b, 1);
+    g.fillRoundedRect(cx - 11, cy - 5, 22, 10, 5);
+    g.fillStyle(this.eyeColor, 1);
+    g.fillEllipse(cx - 5, cy, 6.4, 4.8);
+    g.fillEllipse(cx + 5, cy, 6.4, 4.8);
+    if (flashed) {
+      g.fillStyle(0xffffff, flashOverlayAlpha);
+      g.fillEllipse(cx, cy, rx * 2, ry * 2);
     }
     this.drawStatusOverlays(g, cx, cy, animT);
   }

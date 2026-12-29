@@ -1,12 +1,22 @@
 import Peer, { type DataConnection } from 'peerjs';
-import type { EnemyKind } from '../types/game';
+import type { EnemyKind, ModuleId, PlayerStats, ShopOffer, StatDelta, WeaponId, WeaponTier } from '../types/game';
 
 export type CoopRole = 'solo' | 'host' | 'guest';
+
+export interface NetLevelUpPick {
+  name: string;
+  desc: string;
+  tier: WeaponTier;
+  stats: StatDelta;
+}
 
 export interface LobbyPlayer {
   id: string;
   name: string;
   isHost: boolean;
+  seat: number; // 1 = 房主, 2..4 = 队友
+  isReady: boolean;
+  characterId: string;
 }
 
 export interface RemoteInputPacket {
@@ -16,18 +26,47 @@ export interface RemoteInputPacket {
   my: number;
 }
 
+export interface NetSnapshotWeapon {
+  defId: string;
+  tier: number;
+  x: number;
+  y: number;
+  angle: number;
+  kick: number;
+  modules?: ModuleId[];
+}
+
 export interface NetSnapshotPlayer {
   id: string;
   name: string;
+  seat?: number;
+  characterId?: string;
   x: number;
   y: number;
+  facing?: 1 | -1;
+  walkPhase?: number;
+  hurtFlash?: number;
   hp: number;
   maxHp: number;
   shield: number;
   maxShield: number;
+  xp?: number;
+  nextXp?: number;
+  level?: number;
+  gears?: number;
+  pendingLevelUps?: number;
+  levelUpPicks?: NetLevelUpPick[];
+  levelUpRerollCost?: number;
+  shopOffers?: Array<ShopOffer | null>;
+  rerollCost?: number;
+  shopReady?: boolean;
+  stats?: PlayerStats;
+  moduleInventory?: ModuleId[];
   downed: boolean;
   reviveProgress: number; // 0..1
+  reviveCount?: number;
   color: number;
+  weapons?: NetSnapshotWeapon[];
 }
 
 export interface NetSnapshotEnemy {
@@ -41,14 +80,61 @@ export interface NetSnapshotEnemy {
   phase?: 1 | 2;
   sh?: boolean;
   pz?: boolean;
+  as?: boolean;
+  fl?: number; // 受击闪白
+  sq?: number; // 受击挤压
+  fm?: number; // 自爆怪引信进度 0..1
+  sw?: number;
   name?: string;
 }
 
 export interface NetSnapshotBullet {
   x: number;
   y: number;
+  vx?: number;
+  vy?: number;
   r: number;
   c?: number;
+  sub?: boolean;
+  k?: WeaponId;
+  cl?: boolean;
+  ov?: boolean;
+}
+
+export interface NetSnapshotRing {
+  x: number;
+  y: number;
+  r: number;
+  lw: number;
+  c: number;
+  a: number;
+}
+
+export interface NetSnapshotBeam {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  w: number;
+  c: number;
+  a: number;
+}
+
+export interface NetSnapshotSlash {
+  x: number;
+  y: number;
+  ang: number;
+  rng: number;
+  c: number;
+  a: number;
+}
+
+export interface NetSnapshotLightning {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  a: number;
 }
 
 export interface NetSnapshotMissile {
@@ -66,6 +152,7 @@ export interface NetSnapshotPylon {
   maxHp: number;
   ox: number;
   oy: number;
+  fl?: boolean;
 }
 
 export interface NetSnapshotLaser {
@@ -85,8 +172,25 @@ export interface NetSnapshotEmp {
   maxR: number;
 }
 
+export interface NetSnapshotPickup {
+  x: number;
+  y: number;
+  k: 'gear' | 'heal';
+}
+
+export interface NetSnapshotBeacon {
+  x: number;
+  y: number;
+  fl?: boolean;
+}
+
 export interface NetStatePacket {
   type: 'state';
+  roomCode?: string;
+  seq?: number;
+  timestamp?: number;
+  hostMode?: 'playing' | 'shop' | 'levelup' | 'paused';
+  shopTimer?: number;
   wave: number;
   waveTime: number;
   gears: number;
@@ -97,20 +201,188 @@ export interface NetStatePacket {
   players: NetSnapshotPlayer[];
   enemies: NetSnapshotEnemy[];
   eBullets: NetSnapshotBullet[];
+  pBullets?: NetSnapshotBullet[];
+  pickups?: NetSnapshotPickup[];
+  beacons?: NetSnapshotBeacon[];
+  rings?: NetSnapshotRing[];
+  beams?: NetSnapshotBeam[];
+  slashes?: NetSnapshotSlash[];
+  bolts?: NetSnapshotLightning[];
   missiles: NetSnapshotMissile[];
   pylons: NetSnapshotPylon[];
   lasers: NetSnapshotLaser[];
   emps: NetSnapshotEmp[];
 }
 
+export type NetRejectCode = 'ROOM_FULL' | 'ROOM_LOCKED' | 'VERSION_MISMATCH' | 'BAD_REQUEST';
+
 export type NetMessage =
-  | { type: 'lobby'; players: LobbyPlayer[]; selectedGame: string }
-  | { type: 'start'; selectedGame: string; playerCount: number; players: LobbyPlayer[] }
-  | { type: 'gameover'; win: boolean; wave: number; level: number; kills: number; gears: number }
+  | { type: 'join'; protocolVersion: number; name?: string; characterId?: string }
+  | { type: 'ready'; id: string; isReady: boolean }
+  | { type: 'reject'; code: NetRejectCode; message: string }
+  | { type: 'room_closed'; reason: string }
+  | { type: 'lobby'; protocolVersion?: number; players: LobbyPlayer[]; selectedGame: string; difficulty?: string }
+  | {
+      type: 'start';
+      protocolVersion?: number;
+      selectedGame: string;
+      difficulty?: string;
+      matchSeed?: number;
+      playerCount: number;
+      players: LobbyPlayer[];
+    }
+  | {
+      type: 'gameover';
+      win: boolean;
+      wave: number;
+      level: number;
+      kills: number;
+      gears: number;
+      playerStats?: Array<{
+        id: string;
+        name: string;
+        level: number;
+        kills: number;
+        gears: number;
+        downed: boolean;
+        reviveCount: number;
+      }>;
+    }
+  | { type: 'upgrade_select'; id: string; reqId: string; index: number }
+  | { type: 'levelup_refresh'; id: string; reqId: string }
+  | { type: 'shop_buy'; id: string; reqId: string; slot: number }
+  | { type: 'shop_refresh'; id: string; reqId: string }
+  | { type: 'shop_lock'; id: string; reqId: string; slot: number }
+  | { type: 'shop_ready'; id: string; reqId: string; ready: boolean }
   | RemoteInputPacket
   | NetStatePacket;
 
+export type GuestActionMessage =
+  | { type: 'upgrade_select'; reqId: string; index: number }
+  | { type: 'levelup_refresh'; reqId: string }
+  | { type: 'shop_buy'; reqId: string; slot: number }
+  | { type: 'shop_refresh'; reqId: string }
+  | { type: 'shop_lock'; reqId: string; slot: number }
+  | { type: 'shop_ready'; reqId: string; ready: boolean };
+
+export const PROTOCOL_VERSION = 2;
+export const MAX_ROOM_PLAYERS = 4;
+export const ROOM_CODE_LENGTH = 6;
+
 const ROOM_PREFIX = 'hero-attack-v2-room-';
+const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 排除易混淆字符 0/O/1/I
+const CONNECT_TIMEOUT_MS = 10_000;
+const MAX_CREATE_RETRIES = 3;
+
+const PEER_CONFIG = {
+  config: {
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' }
+    ]
+  }
+};
+
+export function generateRoomCode(length = ROOM_CODE_LENGTH): string {
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += ROOM_CODE_CHARS[Math.floor(Math.random() * ROOM_CODE_CHARS.length)];
+  }
+  return out;
+}
+
+export function normalizeRoomCode(raw: string): string {
+  return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
+}
+
+export function isValidRoomCode(code: string): boolean {
+  return /^[A-Z0-9]{4,8}$/.test(code);
+}
+
+function mapPeerError(err: unknown): { code: string; message: string } {
+  const obj = err as { type?: string; message?: string } | null;
+  const type = typeof obj?.type === 'string' ? obj.type : '';
+  switch (type) {
+    case 'unavailable-id':
+      return { code: type, message: '房间号已被占用，请重试' };
+    case 'peer-unavailable':
+      return { code: type, message: '找不到这个房间' };
+    case 'invalid-id':
+      return { code: type, message: '房间号格式不正确' };
+    case 'timeout':
+      return { code: type, message: '连接超时，请重试' };
+    case 'network':
+    case 'server-error':
+    case 'socket-error':
+    case 'socket-closed':
+    case 'disconnected':
+    case 'ssl-unavailable':
+      return { code: type, message: '联机服务暂时不可用' };
+    case 'webrtc':
+      return { code: type, message: '无法建立游戏连接' };
+    default: {
+      const fallback = typeof obj?.message === 'string' && obj.message.trim() ? obj.message : '无法建立游戏连接';
+      return { code: type || 'unknown', message: fallback };
+    }
+  }
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function parseNetMessage(raw: unknown): NetMessage | null {
+  if (!isPlainObject(raw) || typeof raw.type !== 'string') return null;
+  switch (raw.type) {
+    case 'join':
+      if (typeof raw.protocolVersion !== 'number') return null;
+      return raw as unknown as NetMessage;
+    case 'ready':
+      if (typeof raw.id !== 'string' || typeof raw.isReady !== 'boolean') return null;
+      return raw as unknown as NetMessage;
+    case 'reject':
+      if (typeof raw.code !== 'string' || typeof raw.message !== 'string') return null;
+      return raw as unknown as NetMessage;
+    case 'room_closed':
+      if (typeof raw.reason !== 'string') return null;
+      return raw as unknown as NetMessage;
+    case 'lobby':
+      if (!Array.isArray(raw.players) || typeof raw.selectedGame !== 'string') return null;
+      return raw as unknown as NetMessage;
+    case 'start':
+      if (!Array.isArray(raw.players) || typeof raw.selectedGame !== 'string') return null;
+      return raw as unknown as NetMessage;
+    case 'gameover':
+      if (typeof raw.win !== 'boolean' || typeof raw.wave !== 'number') return null;
+      return raw as unknown as NetMessage;
+    case 'input':
+      if (typeof raw.id !== 'string' || typeof raw.mx !== 'number' || typeof raw.my !== 'number') return null;
+      return raw as unknown as NetMessage;
+    case 'state':
+      if (typeof raw.wave !== 'number' || !Array.isArray(raw.players) || !Array.isArray(raw.enemies)) return null;
+      return raw as unknown as NetMessage;
+    case 'upgrade_select':
+      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.index !== 'number') return null;
+      return raw as unknown as NetMessage;
+    case 'levelup_refresh':
+      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string') return null;
+      return raw as unknown as NetMessage;
+    case 'shop_buy':
+      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.slot !== 'number') return null;
+      return raw as unknown as NetMessage;
+    case 'shop_refresh':
+      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string') return null;
+      return raw as unknown as NetMessage;
+    case 'shop_lock':
+      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.slot !== 'number') return null;
+      return raw as unknown as NetMessage;
+    case 'shop_ready':
+      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.ready !== 'boolean') return null;
+      return raw as unknown as NetMessage;
+    default:
+      return null;
+  }
+}
 
 /**
  * 基于 PeerJS（WebRTC 点对点）的免服务器联机管理器
@@ -122,16 +394,23 @@ class CoopNetworkManager {
   public roomCode = '';
   public myId = 'host';
   public myName = '房主';
+  public myCharacterId = 'tech_genius';
   public players: LobbyPlayer[] = [];
   public selectedGame = '英雄突围';
+  public selectedDifficulty = 'baby';
+  public matchSeed = 0;
+  public busy = false;
 
   private peer: Peer | null = null;
   private hostConn: DataConnection | null = null;
   private guestConns = new Map<string, DataConnection>();
+  private roomLocked = false;
+  private activeTimer: ReturnType<typeof setTimeout> | null = null;
+  private beforeUnloadBound = false;
 
   public onLobbyUpdate?: (players: LobbyPlayer[], selectedGame: string) => void;
-  public onGameStart?: (selectedGame: string, players: LobbyPlayer[]) => void;
-  public onMessage?: (msg: NetMessage) => void;
+  public onGameStart?: (selectedGame: string, players: LobbyPlayer[], difficulty?: string, matchSeed?: number) => void;
+  public onMessage?: (msg: NetMessage, senderId?: string) => void;
   public onStatus?: (text: string) => void;
   public onError?: (err: string) => void;
 
@@ -143,127 +422,426 @@ class CoopNetworkManager {
     return this.role !== 'solo' && this.peer !== null;
   }
 
-  public createRoom(code: string): Promise<string> {
-    this.disconnect();
+  public getMyPlayer(): LobbyPlayer | undefined {
+    return this.players.find(p => p.id === this.myId);
+  }
+
+  public areAllPlayersReady(): boolean {
+    return this.players.length > 0 && this.players.every(p => p.isReady);
+  }
+
+  public canStartGame(): boolean {
+    return this.role === 'host' && this.areAllPlayersReady();
+  }
+
+  public setReady(isReady: boolean): void {
+    if (this.role === 'host') {
+      const host = this.players.find(p => p.isHost);
+      if (!host) return;
+      host.isReady = isReady;
+      this.broadcastLobby();
+      return;
+    }
+    if (this.role === 'guest' && this.hostConn?.open) {
+      this.hostConn.send({ type: 'ready', id: this.myId, isReady } satisfies NetMessage);
+    }
+  }
+
+  public toggleReady(): void {
+    const me = this.getMyPlayer();
+    if (!me) return;
+    this.setReady(!me.isReady);
+  }
+
+  private ensureBeforeUnload(): void {
+    if (this.beforeUnloadBound || typeof window === 'undefined') return;
+    this.beforeUnloadBound = true;
+    window.addEventListener('beforeunload', () => {
+      if (this.role !== 'solo') this.disconnect(false);
+    });
+  }
+
+  private clearActiveTimer(): void {
+    if (this.activeTimer !== null) {
+      clearTimeout(this.activeTimer);
+      this.activeTimer = null;
+    }
+  }
+
+  private allocSeat(): number {
+    const used = new Set(this.players.map(p => p.seat));
+    for (let s = 2; s <= MAX_ROOM_PLAYERS; s++) {
+      if (!used.has(s)) return s;
+    }
+    return MAX_ROOM_PLAYERS;
+  }
+
+  private sendAndClose(conn: DataConnection, code: NetRejectCode, message: string): void {
+    try {
+      if (conn.open) conn.send({ type: 'reject', code, message } satisfies NetMessage);
+    } catch { /* noop */ }
+    setTimeout(() => {
+      try { conn.close(); } catch { /* noop */ }
+    }, 150);
+  }
+
+  public async createRoom(preferredCode?: string, characterId = 'tech_genius', difficulty = 'baby'): Promise<string> {
+    if (this.busy) {
+      throw new Error('正在处理房间请求，请稍候');
+    }
+    this.ensureBeforeUnload();
+    this.busy = true;
+    this.myCharacterId = characterId;
+    this.selectedDifficulty = difficulty;
+
+    let attempt = 0;
+    let code = preferredCode ? normalizeRoomCode(preferredCode) : generateRoomCode();
+
+    try {
+      while (attempt < MAX_CREATE_RETRIES) {
+        attempt += 1;
+        try {
+          const finalCode = await this.createRoomOnce(code);
+          return finalCode;
+        } catch (err) {
+          const mapped = mapPeerError(err);
+          if (mapped.code === 'unavailable-id' && attempt < MAX_CREATE_RETRIES) {
+            code = generateRoomCode();
+            this.onStatus?.(`房间号被占用，正在重试 (${attempt}/${MAX_CREATE_RETRIES})…`);
+            continue;
+          }
+          this.disconnect(false);
+          this.onError?.(mapped.message);
+          throw new Error(mapped.message);
+        }
+      }
+      const msg = '房间号已被占用，请重试';
+      this.disconnect(false);
+      this.onError?.(msg);
+      throw new Error(msg);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private createRoomOnce(code: string): Promise<string> {
+    this.disconnect(false);
     this.role = 'host';
     this.roomCode = code;
     this.myId = 'host';
     this.myName = '房主';
     this.selectedGame = '英雄突围';
-    this.players = [{ id: 'host', name: '房主 (P1)', isHost: true }];
+    this.roomLocked = false;
+    this.players = [
+      {
+        id: 'host',
+        name: '房主 (P1)',
+        isHost: true,
+        seat: 1,
+        isReady: true,
+        characterId: this.myCharacterId
+      }
+    ];
 
     return new Promise((resolve, reject) => {
+      let settled = false;
       const peerId = `${ROOM_PREFIX}${code}`;
-      const peer = new Peer(peerId);
+      const peer = new Peer(peerId, PEER_CONFIG);
       this.peer = peer;
 
+      this.activeTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject({ type: 'timeout', message: '连接超时，请重试' });
+      }, CONNECT_TIMEOUT_MS);
+
       peer.on('open', () => {
+        if (settled) return;
+        settled = true;
+        this.clearActiveTimer();
         this.onStatus?.(`房间 ${code} 已创建，等待朋友加入…`);
         this.onLobbyUpdate?.(this.players, this.selectedGame);
         resolve(code);
       });
 
       peer.on('connection', (conn) => {
-        if (this.guestConns.size >= 3) {
-          conn.close();
-          return;
-        }
         const guestId = conn.peer;
+        let joined = false;
+
         conn.on('open', () => {
-          this.guestConns.set(guestId, conn);
-          const idx = this.guestConns.size + 1;
-          this.players.push({ id: guestId, name: `队友 (P${idx})`, isHost: false });
-          this.broadcastLobby();
+          if (this.roomLocked) {
+            this.sendAndClose(conn, 'ROOM_LOCKED', '游戏已经开始，无法加入');
+            return;
+          }
+          if (this.guestConns.size >= MAX_ROOM_PLAYERS - 1 && !this.guestConns.has(guestId)) {
+            this.sendAndClose(conn, 'ROOM_FULL', '房间人数已满');
+            return;
+          }
         });
+
         conn.on('data', (raw) => {
-          this.onMessage?.(raw as NetMessage);
+          const msg = parseNetMessage(raw);
+          if (!msg) return;
+
+          if (msg.type === 'join') {
+            if (msg.protocolVersion !== PROTOCOL_VERSION) {
+              this.sendAndClose(conn, 'VERSION_MISMATCH', '游戏版本不兼容');
+              return;
+            }
+            if (this.roomLocked) {
+              this.sendAndClose(conn, 'ROOM_LOCKED', '游戏已经开始，无法加入');
+              return;
+            }
+            if (this.guestConns.size >= MAX_ROOM_PLAYERS - 1 && !this.guestConns.has(guestId)) {
+              this.sendAndClose(conn, 'ROOM_FULL', '房间人数已满');
+              return;
+            }
+            if (!joined) {
+              joined = true;
+              const prev = this.guestConns.get(guestId);
+              if (prev && prev !== conn) {
+                try { prev.close(); } catch { /* noop */ }
+              }
+              this.guestConns.set(guestId, conn);
+              if (!this.players.some(p => p.id === guestId)) {
+                const seat = this.allocSeat();
+                const cleanName = typeof msg.name === 'string' ? msg.name.trim().slice(0, 12) : '';
+                const displayName = cleanName ? `${cleanName} (P${seat})` : `队友 (P${seat})`;
+                const characterId = typeof msg.characterId === 'string' && msg.characterId.trim()
+                  ? msg.characterId.trim().slice(0, 32)
+                  : 'tech_genius';
+                this.players.push({
+                  id: guestId,
+                  name: displayName,
+                  isHost: false,
+                  seat,
+                  isReady: false,
+                  characterId
+                });
+              }
+              this.broadcastLobby();
+            }
+            return;
+          }
+
+          if (!joined) return;
+
+          if (msg.type === 'ready') {
+            if (this.roomLocked) return;
+            // 以连接对应的 guestId 为准，不信任客户端伪造的 msg.id
+            const target = this.players.find(p => p.id === guestId);
+            if (target) {
+              target.isReady = Boolean(msg.isReady);
+              this.broadcastLobby();
+            }
+            return;
+          }
+
+          this.onMessage?.(msg, guestId);
         });
-        conn.on('close', () => {
-          this.guestConns.delete(guestId);
-          this.players = this.players.filter(p => p.id !== guestId);
-          this.broadcastLobby();
-        });
+
+        const removeGuest = () => {
+          if (this.guestConns.get(guestId) === conn) {
+            this.guestConns.delete(guestId);
+          }
+          if (joined) {
+            this.players = this.players.filter(p => p.id !== guestId);
+            this.broadcastLobby();
+          }
+        };
+
+        conn.on('close', removeGuest);
+        conn.on('error', () => removeGuest());
       });
 
       peer.on('error', (err) => {
-        const msg = err?.message || String(err);
-        this.onError?.(msg);
-        reject(err);
+        if (!settled) {
+          settled = true;
+          this.clearActiveTimer();
+          reject(err);
+          return;
+        }
+        const mapped = mapPeerError(err);
+        this.onError?.(mapped.message);
       });
     });
   }
 
-  public joinRoom(code: string): Promise<void> {
-    this.disconnect();
+  public async joinRoom(rawCode: string, playerName?: string, characterId = 'tech_genius'): Promise<void> {
+    if (this.busy) {
+      throw new Error('正在处理房间请求，请稍候');
+    }
+    const code = normalizeRoomCode(rawCode);
+    if (!isValidRoomCode(code)) {
+      const msg = '房间号格式不正确，请输入 4–8 位字母或数字';
+      this.onError?.(msg);
+      throw new Error(msg);
+    }
+
+    this.ensureBeforeUnload();
+    this.busy = true;
+    this.myCharacterId = characterId;
+    try {
+      await this.joinRoomOnce(code, playerName);
+    } catch (err) {
+      const mapped = mapPeerError(err);
+      this.disconnect(false);
+      this.onError?.(mapped.message);
+      throw new Error(mapped.message);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private joinRoomOnce(code: string, playerName?: string): Promise<void> {
+    this.disconnect(false);
     this.role = 'guest';
     this.roomCode = code;
     this.players = [];
 
     return new Promise((resolve, reject) => {
-      const peer = new Peer();
+      let settled = false;
+      let admitted = false;
+      const peer = new Peer(PEER_CONFIG);
       this.peer = peer;
+
+      const fail = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        this.clearActiveTimer();
+        reject(err);
+      };
+
+      this.activeTimer = setTimeout(() => {
+        fail({ type: 'timeout', message: '连接超时，请重试' });
+      }, CONNECT_TIMEOUT_MS);
 
       peer.on('open', (id) => {
         this.myId = id;
-        this.myName = '队友';
+        this.myName = playerName?.trim() || '队友';
         this.onStatus?.(`正在连接房间 ${code}…`);
         const conn = peer.connect(`${ROOM_PREFIX}${code}`, { reliable: true });
         this.hostConn = conn;
 
         conn.on('open', () => {
-          this.onStatus?.(`已加入房间 ${code}，等待房主开始…`);
-          resolve();
+          conn.send({
+            type: 'join',
+            protocolVersion: PROTOCOL_VERSION,
+            name: playerName?.trim() || undefined,
+            characterId: this.myCharacterId
+          } satisfies NetMessage);
         });
 
         conn.on('data', (raw) => {
-          const msg = raw as NetMessage;
+          const msg = parseNetMessage(raw);
+          if (!msg) return;
+
+          if (msg.type === 'reject') {
+            fail({ type: 'reject', message: msg.message });
+            return;
+          }
+
+          if (msg.type === 'room_closed') {
+            this.disconnect(false);
+            this.onError?.(msg.reason || '房主已经离开');
+            return;
+          }
+
           if (msg.type === 'lobby') {
             this.players = msg.players;
             this.selectedGame = msg.selectedGame;
+            if (typeof msg.difficulty === 'string') {
+              this.selectedDifficulty = msg.difficulty;
+            }
+            if (!settled) {
+              settled = true;
+              admitted = true;
+              this.clearActiveTimer();
+              this.onStatus?.(`已加入房间 ${code}，请点击准备…`);
+              resolve();
+            }
             this.onLobbyUpdate?.(this.players, this.selectedGame);
-          } else if (msg.type === 'start') {
+            return;
+          }
+
+          if (msg.type === 'start') {
             this.players = msg.players;
             this.selectedGame = msg.selectedGame;
-            this.onGameStart?.(msg.selectedGame, msg.players);
-          } else {
-            this.onMessage?.(msg);
+            if (typeof msg.difficulty === 'string') {
+              this.selectedDifficulty = msg.difficulty;
+            }
+            if (typeof msg.matchSeed === 'number') {
+              this.matchSeed = msg.matchSeed;
+            }
+            this.onGameStart?.(msg.selectedGame, msg.players, this.selectedDifficulty, this.matchSeed);
+            return;
           }
+
+          this.onMessage?.(msg);
         });
 
         conn.on('close', () => {
-          this.onError?.('与房主断开连接');
+          if (!settled) {
+            fail({ type: 'webrtc', message: '无法建立游戏连接' });
+            return;
+          }
+          if (admitted && this.role === 'guest') {
+            this.disconnect(false);
+            this.onError?.('房主已经离开');
+          }
         });
 
         conn.on('error', (err) => {
-          this.onError?.(err?.message || '连接房间失败');
-          reject(err);
+          if (!settled) {
+            fail(err);
+            return;
+          }
+          this.onError?.(mapPeerError(err).message);
         });
       });
 
       peer.on('error', (err) => {
-        const msg = err?.message || String(err);
-        this.onError?.(msg);
-        reject(err);
+        if (!settled) {
+          fail(err);
+          return;
+        }
+        const mapped = mapPeerError(err);
+        this.disconnect(false);
+        this.onError?.(mapped.message);
       });
     });
   }
 
   public broadcastLobby(): void {
-    const msg: NetMessage = { type: 'lobby', players: this.players, selectedGame: this.selectedGame };
+    const msg: NetMessage = {
+      type: 'lobby',
+      protocolVersion: PROTOCOL_VERSION,
+      players: this.players,
+      selectedGame: this.selectedGame,
+      difficulty: this.selectedDifficulty
+    };
     this.broadcast(msg);
     this.onLobbyUpdate?.(this.players, this.selectedGame);
   }
 
-  public startGame(): void {
-    if (this.role !== 'host') return;
+  public startGame(difficulty?: string): boolean {
+    if (this.role !== 'host') return false;
+    if (!this.areAllPlayersReady()) return false;
+    if (difficulty) this.selectedDifficulty = difficulty;
+    this.roomLocked = true;
+    this.matchSeed = Math.floor(Math.random() * 1_000_000_000);
     const msg: NetMessage = {
       type: 'start',
+      protocolVersion: PROTOCOL_VERSION,
       selectedGame: this.selectedGame,
+      difficulty: this.selectedDifficulty,
+      matchSeed: this.matchSeed,
       playerCount: this.playerCount,
       players: this.players
     };
     this.broadcast(msg);
-    this.onGameStart?.(this.selectedGame, this.players);
+    this.onGameStart?.(this.selectedGame, this.players, this.selectedDifficulty, this.matchSeed);
+    return true;
   }
 
   public broadcast(msg: NetMessage): void {
@@ -279,7 +857,26 @@ class CoopNetworkManager {
     this.hostConn.send(pkt);
   }
 
-  public disconnect(): void {
+  public sendAction(action: GuestActionMessage): boolean {
+    if (this.role !== 'guest' || !this.hostConn?.open) {
+      console.warn('[COOP] sendAction dropped:', action.type, { role: this.role, open: Boolean(this.hostConn?.open) });
+      return false;
+    }
+    const pkt = { ...action, id: this.myId } as NetMessage;
+    this.hostConn.send(pkt);
+    return true;
+  }
+
+  public disconnect(notifyGuests = true): void {
+    this.clearActiveTimer();
+    if (notifyGuests && this.role === 'host') {
+      const closedMsg: NetMessage = { type: 'room_closed', reason: '房主已经离开' };
+      for (const c of this.guestConns.values()) {
+        try {
+          if (c.open) c.send(closedMsg);
+        } catch { /* noop */ }
+      }
+    }
     this.guestConns.forEach(c => { try { c.close(); } catch { /* noop */ } });
     this.guestConns.clear();
     try { this.hostConn?.close(); } catch { /* noop */ }
@@ -288,6 +885,7 @@ class CoopNetworkManager {
     this.peer = null;
     this.role = 'solo';
     this.roomCode = '';
+    this.roomLocked = false;
     this.players = [];
   }
 }

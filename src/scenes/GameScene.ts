@@ -19,7 +19,9 @@ import type {
   GameSettings,
   ItemDetailPayload,
   ModuleId,
+  PlayerStats,
   ShopOffer,
+  StatDelta,
   WeaponId,
   WeaponTier
 } from '../types/game';
@@ -100,19 +102,41 @@ import {
   saveGameSettings,
   wrapCjkText
 } from '../utils/ui';
-import { coopNet, type CoopRole, type NetStatePacket } from '../utils/network';
+import { coopNet, type CoopRole, type NetLevelUpPick, type NetMessage, type NetStatePacket } from '../utils/network';
 
 interface RemotePlayerState {
   id: string;
   name: string;
+  seat: number;
+  characterId: string;
   x: number;
   y: number;
+  facing: 1 | -1;
+  walkPhase: number;
+  hurtFlash: number;
   hp: number;
   maxHp: number;
   shield: number;
   maxShield: number;
+  xp: number;
+  nextXp: number;
+  level: number;
+  gears: number;
+  kills: number;
+  stats: PlayerStats;
+  weaponSys: WeaponSystem;
+  pendingLevelUps: number;
+  levelUpPicks: NetLevelUpPick[];
+  levelUpRerollCost: number;
+  shopOffers: Array<ShopOffer | null>;
+  rerollCount: number;
+  rerollCost: number;
+  shopReady: boolean;
+  processedReqIds: Set<string>;
+  pickedUpgrades: Array<{ name: string; desc: string; tier: WeaponTier }>;
   downed: boolean;
   reviveProgress: number;
+  reviveCount: number;
   mx: number;
   my: number;
   hurtCd: number;
@@ -175,6 +199,10 @@ export class GameScene extends Phaser.Scene {
   private floatTexts: FloatText[] = [];
   private killRings: KillRing[] = [];
   private shielderScanCd = 0;
+  private collisionGrid = new Map<number, number[]>();
+  private gridQueryBuf: number[] = [];
+  private readonly collisionCellSize = 64;
+  private maxEnemyRadius = 48;
   private killBlastWindowTimer = 0;
   private killBlastCountInWindow = 0;
   private eliteModuleDropsThisWave = 0;
@@ -227,10 +255,31 @@ export class GameScene extends Phaser.Scene {
   private coopRole: CoopRole = 'solo';
   private coopPlayerCount = 1;
   private remotePlayers: RemotePlayerState[] = [];
+  private enemyTargets = new WeakMap<Enemy, { targetId: string; lockTimer: number; threats: Map<string, number> }>();
+  private coopAvatarCache = new Map<string, Player>();
+  private guestWeaponDrawSys = new WeaponSystem();
+  private guestEnemyCache = new Map<string, Enemy>();
+  private guestPickupGear = new Pickup('gear', 0, 0, 1, 0);
+  private guestPickupHeal = new Pickup('heal', 0, 0, 1, 0);
+  private guestBeaconDraw = new EnergyBeacon(0, 0);
   private localDowned = false;
   private localReviveProgress = 0;
+  private localReviveCount = 0;
   private netSyncTimer = 0;
+  private netSeq = 0;
+  private guestLastSeq = -1;
+  private guestTargetX = 0;
+  private guestTargetY = 0;
+  private guestHasTarget = false;
   private guestState: NetStatePacket | null = null;
+  private guestStatusText: Phaser.GameObjects.Text | null = null;
+  private guestShopReady = false;
+  private guestReqSeq = 0;
+  private guestPrepRenderedKey = '';
+  private lastGuestMx = 0;
+  private lastGuestMy = 0;
+  private lastFrameDt = 0.016;
+  private guestStateRecvTime = 0;
   private shopAutoTimer = 0;
   private shopTimerText: Phaser.GameObjects.Text | null = null;
   private trainHeroId = 'tech_genius';
@@ -294,24 +343,59 @@ export class GameScene extends Phaser.Scene {
     this.shopFromLevelUp = false;
     this.localDowned = false;
     this.localReviveProgress = 0;
+    this.localReviveCount = 0;
     this.guestState = null;
+    this.netSeq = 0;
+    this.guestLastSeq = -1;
+    this.guestHasTarget = false;
+    this.guestStatusText = null;
+    this.guestShopReady = false;
+    this.guestReqSeq = 0;
+    this.guestPrepRenderedKey = '';
     this.remotePlayers = [];
+    this.enemyTargets = new WeakMap();
+    this.coopAvatarCache.clear();
+    this.guestEnemyCache.clear();
     if (this.coopRole === 'host') {
-      const palette = [0x38bdf8, 0x4ade80, 0xc084fc];
+      const palette = [0x0ea5e9, 0x10b981, 0x8b5cf6];
       let idx = 0;
       for (const p of coopNet.players) {
         if (p.isHost) continue;
+        const rws = new WeaponSystem();
+        rws.reset();
         this.remotePlayers.push({
           id: p.id,
           name: p.name,
+          seat: p.seat ?? (idx + 2),
+          characterId: p.characterId ?? 'tech_genius',
           x: (idx + 1) * 58,
           y: 0,
+          facing: 1,
+          walkPhase: 0,
+          hurtFlash: 0,
           hp: INITIAL_PLAYER_STATS.maxHp,
           maxHp: INITIAL_PLAYER_STATS.maxHp,
           shield: INITIAL_PLAYER_STATS.maxShield,
           maxShield: INITIAL_PLAYER_STATS.maxShield,
+          xp: 0,
+          nextXp: 20,
+          level: 1,
+          gears: 12,
+          kills: 0,
+          stats: { ...INITIAL_PLAYER_STATS },
+          weaponSys: rws,
+          pendingLevelUps: 0,
+          levelUpPicks: [],
+          levelUpRerollCost: 2,
+          shopOffers: [null, null, null, null],
+          rerollCount: 0,
+          rerollCost: 3,
+          shopReady: false,
+          processedReqIds: new Set<string>(),
+          pickedUpgrades: [],
           downed: false,
           reviveProgress: 0,
+          reviveCount: 0,
           mx: 0,
           my: 0,
           hurtCd: 0,
@@ -366,39 +450,154 @@ export class GameScene extends Phaser.Scene {
     this.weaponSys.reset();
 
     if (this.coopRole === 'host') {
-      coopNet.onMessage = (msg) => {
-        if (msg.type === 'input') {
-          const rp = this.remotePlayers.find(p => p.id === msg.id);
-          if (rp) {
-            rp.mx = msg.mx;
-            rp.my = msg.my;
-          }
-        }
+      coopNet.onMessage = (msg, senderId) => {
+        this.handleHostCoopMessage(msg, senderId);
       };
     } else if (this.coopRole === 'guest') {
+      const gst = this.add.text(GAME_WIDTH / 2, 108, '', {
+        fontFamily: UI_THEME.font,
+        fontSize: '15px',
+        fontStyle: 'bold',
+        color: UI_THEME.accentYellowHex,
+        stroke: '#09090b',
+        strokeThickness: 3
+      }).setOrigin(0.5).setDepth(35);
+      this.guestStatusText = gst;
+
+      coopNet.onError = () => {
+        coopNet.onError = undefined;
+        coopNet.onMessage = undefined;
+        coopNet.disconnect(false);
+        if (this.scene.isActive()) {
+          this.scene.start('MenuScene');
+        }
+      };
+
       coopNet.onMessage = (msg) => {
         if (msg.type === 'state') {
+          // 丢弃乱序到达的旧快照
+          if (typeof msg.seq === 'number') {
+            if (msg.seq <= this.guestLastSeq) return;
+            this.guestLastSeq = msg.seq;
+          }
           this.guestState = msg;
+          this.guestStateRecvTime = performance.now();
           this.wave = msg.wave;
           this.waveTime = msg.waveTime;
-          this.gears = msg.gears;
-          this.xp = msg.xp;
-          this.nextXp = msg.nextXp;
-          this.level = msg.level;
           this.killsTotal = msg.kills;
           const me = msg.players.find(p => p.id === coopNet.myId);
           if (me) {
-            this.player.x = me.x;
-            this.player.y = me.y;
+            this.gears = me.gears ?? msg.gears;
+            this.xp = me.xp ?? msg.xp;
+            this.nextXp = me.nextXp ?? msg.nextXp;
+            this.level = me.level ?? msg.level;
+            if (me.stats) {
+              this.player.stats = { ...me.stats };
+            }
             this.player.stats.hp = me.hp;
             this.player.stats.maxHp = me.maxHp;
             this.player.stats.shield = me.shield;
             this.player.stats.maxShield = me.maxShield;
+            if (typeof me.pendingLevelUps === 'number') {
+              this.pendingLevelUps = me.pendingLevelUps;
+            }
+            if (Array.isArray(me.levelUpPicks)) {
+              this.levelUpPicks = me.levelUpPicks;
+            }
+            if (typeof me.levelUpRerollCost === 'number') {
+              this.levelUpRerollCost = me.levelUpRerollCost;
+            }
+            if (Array.isArray(me.shopOffers)) {
+              this.shopOffers = me.shopOffers;
+            }
+            if (typeof me.rerollCost === 'number') {
+              this.rerollCost = me.rerollCost;
+            }
+            if (typeof me.shopReady === 'boolean') {
+              this.guestShopReady = me.shopReady;
+            }
+            if (Array.isArray(me.weapons)) {
+              this.weaponSys.equipped = me.weapons.map(w => ({
+                defId: w.defId as WeaponId,
+                tier: w.tier as WeaponTier,
+                cd: 0,
+                angle: w.angle,
+                kick: w.kick,
+                x: w.x,
+                y: w.y,
+                modules: w.modules ? [...w.modules] : []
+              }));
+            }
+            if (Array.isArray(me.moduleInventory)) {
+              this.weaponSys.moduleInventory = [...me.moduleInventory];
+            }
+            if (!this.guestHasTarget) {
+              this.player.x = me.x;
+              this.player.y = me.y;
+              this.guestHasTarget = true;
+            }
+            this.guestTargetX = me.x;
+            this.guestTargetY = me.y;
             this.localDowned = me.downed;
             this.localReviveProgress = me.reviveProgress;
           }
+
+          const inPrep = msg.hostMode === 'shop' || msg.hostMode === 'levelup';
+          if (inPrep && me) {
+            const wantMode: ModalMode = (this.pendingLevelUps > 0 && this.levelUpPicks.length > 0) ? 'levelup' : 'shop';
+            const prepKey = JSON.stringify({
+              m: wantMode,
+              g: this.gears,
+              plu: this.pendingLevelUps,
+              lur: this.levelUpRerollCost,
+              lup: this.levelUpPicks.map(p => `${p.name}:${p.tier}`),
+              rc: this.rerollCost,
+              sr: this.guestShopReady,
+              so: this.shopOffers.map(o => o ? `${o.kind}:${o.defId ?? o.moduleId ?? ''}:${o.tier ?? 0}:${o.price}:${o.bought ? 1 : 0}:${o.locked ? 1 : 0}` : 'null'),
+              eq: this.weaponSys.equipped.map(w => `${w.defId}:${w.tier}`),
+              mi: this.weaponSys.moduleInventory.length
+            });
+            if (this.mode === 'inventory' && (this.returnMode === 'shop' || this.returnMode === 'levelup')) {
+              // 客机在整备阶段查看背包时，不强制踢回商店；记录最新键供返回后同步
+              this.guestPrepRenderedKey = prepKey;
+            } else if (this.mode !== wantMode || this.guestPrepRenderedKey !== prepKey) {
+              this.guestPrepRenderedKey = prepKey;
+              this.mode = wantMode;
+              if (wantMode === 'levelup') {
+                this.renderLevelUp();
+              } else {
+                this.renderShop();
+              }
+            }
+            if (this.guestStatusText?.active) {
+              const sec = Math.max(0, Math.ceil(msg.shopTimer ?? 0));
+              this.guestStatusText.setText(sec > 0 ? `整备阶段 · ${sec}s 后继续` : '整备阶段…');
+            }
+          } else {
+            if (
+              this.mode === 'shop' ||
+              this.mode === 'levelup' ||
+              (this.mode === 'inventory' && (this.returnMode === 'shop' || this.returnMode === 'levelup'))
+            ) {
+              this.clearModal();
+              this.mode = 'playing';
+              this.guestPrepRenderedKey = '';
+            }
+            if (this.guestStatusText?.active) {
+              if (msg.hostMode === 'paused') {
+                this.guestStatusText.setText('房主已暂停');
+              } else if (this.localDowned) {
+                const pct = Math.round(clamp(this.localReviveProgress, 0, 1) * 100);
+                this.guestStatusText.setText(pct > 0 ? `正在救援中… ${pct}%` : '已倒地 · 等待队友进圈救援');
+              } else {
+                this.guestStatusText.setText('');
+              }
+            }
+          }
         } else if (msg.type === 'gameover') {
-          coopNet.disconnect();
+          coopNet.onError = undefined;
+          coopNet.onMessage = undefined;
+          coopNet.disconnect(false);
           this.scene.start('GameOverScene', {
             win: msg.win,
             wave: msg.wave,
@@ -417,7 +616,15 @@ export class GameScene extends Phaser.Scene {
     this.drawInfiniteBackground(this.camX, this.camY);
     this.createHud();
     this.setupInput();
-    this.startWave(this.wave);
+    // 客机端完全依赖房主快照，不再在本地生成幽灵怪物与掉落物
+    if (this.coopRole !== 'guest') {
+      this.startWave(this.wave);
+    } else {
+      this.mode = 'playing';
+      this.enemies = [];
+      this.pickups = [];
+      this.beacons = [];
+    }
   }
 
   private applySettings(): void {
@@ -948,11 +1155,26 @@ export class GameScene extends Phaser.Scene {
   }
 
   private spawnBeacon(): void {
-    if (this.beacons.length >= 4) return;
+    const maxBeacons = this.coopRole === 'host' ? Math.min(10, 4 + (this.coopPlayerCount - 1) * 2) : 4;
+    if (this.beacons.length >= maxBeacons) return;
+    let anchorX = this.player.x;
+    let anchorY = this.player.y;
+    if (this.coopRole === 'host' && this.remotePlayers.length > 0) {
+      const candidates: Array<{ x: number; y: number }> = [];
+      if (!this.localDowned) candidates.push({ x: this.player.x, y: this.player.y });
+      for (const rp of this.remotePlayers) {
+        if (!rp.downed) candidates.push({ x: rp.x, y: rp.y });
+      }
+      if (candidates.length > 0) {
+        const picked = candidates[Math.floor(Math.random() * candidates.length)];
+        anchorX = picked.x;
+        anchorY = picked.y;
+      }
+    }
     const a = Math.random() * Math.PI * 2;
     const dist = 220 + Math.random() * 260;
-    const x = this.player.x + Math.cos(a) * dist;
-    const y = this.player.y + Math.sin(a) * dist;
+    const x = anchorX + Math.cos(a) * dist;
+    const y = anchorY + Math.sin(a) * dist;
     this.beacons.push(new EnergyBeacon(x, y));
   }
 
@@ -960,18 +1182,34 @@ export class GameScene extends Phaser.Scene {
     forcedKind?: EnemyKind,
     preferOutside = false,
     waveOverride?: number,
-    outDist = 0
+    outDist = 0,
+    anchorOverride?: { x: number; y: number }
   ): void {
     let x: number;
     let y: number;
 
+    let anchorX = anchorOverride ? anchorOverride.x : this.player.x;
+    let anchorY = anchorOverride ? anchorOverride.y : this.player.y;
+    if (!anchorOverride && this.coopRole === 'host' && this.remotePlayers.length > 0) {
+      const candidates: Array<{ x: number; y: number }> = [];
+      if (!this.localDowned) candidates.push({ x: this.player.x, y: this.player.y });
+      for (const rp of this.remotePlayers) {
+        if (!rp.downed) candidates.push({ x: rp.x, y: rp.y });
+      }
+      if (candidates.length > 0) {
+        const picked = candidates[Math.floor(Math.random() * candidates.length)];
+        anchorX = picked.x;
+        anchorY = picked.y;
+      }
+    }
+
     if (preferOutside && Math.random() < 0.85) {
       // 偏向在边界外侧（玩家所在方位的外面）密集生成，把玩家逼回防线内
-      const outwardAngle = Math.atan2(this.player.y, this.player.x);
+      const outwardAngle = Math.atan2(anchorY, anchorX);
       const a = outwardAngle + (Math.random() - 0.5) * Math.PI * 0.9;
       const dist = 420 + Math.random() * 260;
-      x = this.player.x + Math.cos(a) * dist;
-      y = this.player.y + Math.sin(a) * dist;
+      x = anchorX + Math.cos(a) * dist;
+      y = anchorY + Math.sin(a) * dist;
       // 确保落在安全区边界外
       const insideX = Math.abs(x) < WORLD_SAFE_HALF_W;
       const insideY = Math.abs(y) < WORLD_SAFE_HALF_H;
@@ -985,11 +1223,11 @@ export class GameScene extends Phaser.Scene {
         }
       }
     } else {
-      // 常规模式：围绕玩家屏幕外围随机一圈刷出
+      // 常规模式：围绕选中的存活玩家屏幕外围随机一圈刷出
       const a = Math.random() * Math.PI * 2;
       const dist = 700 + Math.random() * 140;
-      x = this.player.x + Math.cos(a) * dist;
-      y = this.player.y + Math.sin(a) * dist;
+      x = anchorX + Math.cos(a) * dist;
+      y = anchorY + Math.sin(a) * dist;
     }
 
     const enemyWave = waveOverride ?? this.wave;
@@ -1170,6 +1408,7 @@ export class GameScene extends Phaser.Scene {
       weaponRef?: EquippedWeapon;
       weaponTier?: number;
       chainDepth?: number;
+      attackerId?: string;
     }
   ): void {
     if (e.hp <= 0) return;
@@ -1178,6 +1417,9 @@ export class GameScene extends Phaser.Scene {
     const wepRef = opts?.weaponRef;
     const wasShieldProtected = e.type !== 'boss' && (e.auraShielded || e.type === 'shielder');
     const actualDmg = e.applyHit(rawDmg, knockX, knockY, { isLightning });
+    if (actualDmg > 0) {
+      this.addEnemyThreat(e, opts?.attackerId ?? 'host', actualDmg);
+    }
 
     // Phase 2 · 极寒减速阀：命中减速（Boss 抗性已在 Enemy.applySlow 内生效）
     if (wepRef && hasModule(wepRef, 'mod_cryo') && e.hp > 0) {
@@ -1478,7 +1720,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private damagePlayer(rawDmg: number): void {
-    if (this.player.invuln > 0) return;
+    if (this.localDowned || this.player.invuln > 0) return;
     if (Math.random() * 100 < this.player.stats.dodge) {
       this.spawnText(this.player.x, this.player.y - 34, '闪避!', UI_THEME.accentCyanHex, 16);
       sound.shield();
@@ -1572,6 +1814,7 @@ export class GameScene extends Phaser.Scene {
 
   public update(_time: number, delta: number): void {
     const dt = Math.min(MAX_DT, delta / 1000);
+    this.lastFrameDt = dt;
     this.animT += dt;
     this.frameFloatTextCount = 0;
 
@@ -1588,7 +1831,7 @@ export class GameScene extends Phaser.Scene {
       this.hitStopCooldown = Math.max(0, this.hitStopCooldown - dt);
     }
 
-    if (this.coopRole !== 'solo' && this.mode === 'shop') {
+    if (this.coopRole === 'host' && (this.mode === 'shop' || (this.mode === 'inventory' && this.returnMode === 'shop'))) {
       this.shopAutoTimer = Math.max(0, this.shopAutoTimer - dt);
       if (this.shopTimerText?.active) {
         this.shopTimerText.setText(`联机自动开波：${Math.ceil(this.shopAutoTimer)}s`);
@@ -1614,6 +1857,13 @@ export class GameScene extends Phaser.Scene {
         if (this.coopRole === 'host') {
           this.stepCoopHost(dt);
         }
+      }
+    } else if (this.coopRole === 'host') {
+      // 房主在商店/升级/暂停界面仍以 10Hz 广播状态，让客机保持同步不假死
+      this.netSyncTimer -= dt;
+      if (this.netSyncTimer <= 0) {
+        this.netSyncTimer = 0.1;
+        this.broadcastCoopSnapshot();
       }
     }
 
@@ -1648,11 +1898,38 @@ export class GameScene extends Phaser.Scene {
       mx = gp.mx;
       my = gp.my;
     }
+    const inputChanged = Math.abs(mx - this.lastGuestMx) > 0.01 || Math.abs(my - this.lastGuestMy) > 0.01;
     this.netSyncTimer -= dt;
-    if (this.netSyncTimer <= 0) {
+    if (inputChanged || this.netSyncTimer <= 0) {
       this.netSyncTimer = 0.05;
+      this.lastGuestMx = mx;
+      this.lastGuestMy = my;
       coopNet.sendInput(mx, my);
     }
+
+    // 轻量本地预测 + 平滑修正到房主权威位置（倒地时不预测移动）
+    if (!this.localDowned) {
+      const len = Math.hypot(mx, my);
+      if (len > 0.01) {
+        const nx = len > 1 ? mx / len : mx;
+        const ny = len > 1 ? my / len : my;
+        const spd = this.player.stats.baseSpeed * Math.max(0.55, 1 + this.player.stats.speedPct / 100);
+        this.player.x += nx * spd * dt;
+        this.player.y += ny * spd * dt;
+      }
+    }
+    if (this.guestHasTarget) {
+      const dist = Math.hypot(this.guestTargetX - this.player.x, this.guestTargetY - this.player.y);
+      if (dist > 180) {
+        this.player.x = this.guestTargetX;
+        this.player.y = this.guestTargetY;
+      } else {
+        const corr = Math.min(1, 1 - Math.exp(-10 * dt));
+        this.player.x += (this.guestTargetX - this.player.x) * corr;
+        this.player.y += (this.guestTargetY - this.player.y) * corr;
+      }
+    }
+
     const targetCamX = this.player.x - GAME_WIDTH / 2;
     const targetCamY = this.player.y - GAME_HEIGHT / 2;
     const camLerp = Math.min(1, dt * 8);
@@ -1660,35 +1937,681 @@ export class GameScene extends Phaser.Scene {
     this.camY += (targetCamY - this.camY) * camLerp;
   }
 
+  private damageRemotePlayer(rp: RemotePlayerState, rawDmg: number, hurtCdSec: number): void {
+    rp.hurtCd = hurtCdSec;
+    rp.hurtFlash = 0.14;
+    let dmg = Math.max(0, rawDmg);
+    if (rp.shield > 0) {
+      const absorbed = Math.min(rp.shield, dmg);
+      rp.shield -= absorbed;
+      dmg -= absorbed;
+    }
+    if (dmg > 0) {
+      rp.hp = Math.max(0, rp.hp - dmg);
+    }
+    if (rp.hp <= 0) {
+      rp.downed = true;
+      rp.reviveProgress = 0;
+      this.spawnText(rp.x, rp.y - 40, `${rp.name} 倒地！`, UI_THEME.accentCyanHex, 16);
+    }
+  }
+
+  /** M3.2 累加精英怪/Boss 伤害仇恨（仅联机房主且存在远程玩家时启用） */
+  private addEnemyThreat(e: Enemy, attackerId: string, amount: number): void {
+    if (this.coopRole !== 'host' || this.remotePlayers.length === 0 || amount <= 0) return;
+    if (e.type !== 'boss' && e.type !== 'tank' && e.type !== 'shielder') return;
+    let state = this.enemyTargets.get(e);
+    if (!state) {
+      state = { targetId: attackerId, lockTimer: 0, threats: new Map<string, number>() };
+      this.enemyTargets.set(e, state);
+    }
+    state.threats.set(attackerId, (state.threats.get(attackerId) ?? 0) + amount);
+  }
+
+  /** M3.2 多目标仇恨选择（普通怪最近距离 + 精英/Boss 伤害仇恨与衰减，含锁定时间与迟滞防抖动） */
+  private pickEnemyTarget(e: Enemy, dt: number): { x: number; y: number } {
+    if (this.coopRole !== 'host' || this.remotePlayers.length === 0) {
+      return { x: this.player.x, y: this.player.y };
+    }
+    const candidates: Array<{ id: string; x: number; y: number; dist: number; score: number }> = [];
+    if (!this.localDowned) {
+      candidates.push({
+        id: 'host',
+        x: this.player.x,
+        y: this.player.y,
+        dist: Math.hypot(this.player.x - e.x, this.player.y - e.y),
+        score: 0
+      });
+    }
+    for (const rp of this.remotePlayers) {
+      if (!rp.downed) {
+        candidates.push({
+          id: rp.id,
+          x: rp.x,
+          y: rp.y,
+          dist: Math.hypot(rp.x - e.x, rp.y - e.y),
+          score: 0
+        });
+      }
+    }
+    if (candidates.length === 0) {
+      return { x: this.player.x, y: this.player.y };
+    }
+
+    const isBoss = e.type === 'boss';
+    const isElite = isBoss || e.type === 'tank' || e.type === 'shielder';
+    let state = this.enemyTargets.get(e);
+    if (!state) {
+      state = { targetId: candidates[0].id, lockTimer: 0, threats: new Map<string, number>() };
+      this.enemyTargets.set(e, state);
+    }
+
+    if (isElite && state.threats.size > 0) {
+      const decay = Math.exp(-0.18 * dt);
+      for (const [id, val] of state.threats) {
+        const nextVal = val * decay;
+        if (nextVal < 0.5) state.threats.delete(id);
+        else state.threats.set(id, nextVal);
+      }
+    }
+
+    if (isElite) {
+      const threatWeight = isBoss ? 1.0 : 0.85;
+      const distBonusWeight = isBoss ? 0.25 : 0.45;
+      for (const c of candidates) {
+        const threat = state.threats.get(c.id) ?? 0;
+        const proxBonus = Math.max(0, 650 - c.dist) * distBonusWeight;
+        c.score = threat * threatWeight + proxBonus;
+      }
+      candidates.sort((a, b) => b.score - a.score);
+    } else {
+      candidates.sort((a, b) => a.dist - b.dist);
+    }
+
+    const best = candidates[0];
+    const lockDuration = isBoss ? 2.0 : isElite ? 1.5 : 1.2;
+    const switchHysteresis = isBoss ? 150 : 120;
+
+    state.lockTimer = Math.max(0, state.lockTimer - dt);
+    const current = candidates.find(c => c.id === state.targetId);
+    if (current) {
+      if (state.lockTimer > 0) {
+        return { x: current.x, y: current.y };
+      }
+      if (isElite) {
+        if (best.score < current.score * 1.18 + 15) {
+          return { x: current.x, y: current.y };
+        }
+      } else if (best.dist + switchHysteresis >= current.dist) {
+        return { x: current.x, y: current.y };
+      }
+    }
+
+    state.targetId = best.id;
+    state.lockTimer = lockDuration;
+    return { x: best.x, y: best.y };
+  }
+
+  /** M3.3 房主权威驱动每位远程玩家的独立武器系统：独立索敌、独立冷却、独立开火与弹道伤害 */
+  private stepRemotePlayerWeapons(rp: RemotePlayerState, dt: number): void {
+    const ws = rp.weaponSys;
+    const atkMult = Math.max(0.25, 1 + rp.stats.atkSpd / 100);
+    const dmgMult = Math.max(0.25, 1 + rp.stats.dmgPct / 100);
+
+    ws.equipped.forEach((w, i) => {
+      const def = WEAPON_DEFS[w.defId];
+      const orbitA = (Math.PI * 2 / Math.max(1, ws.equipped.length)) * i + this.animT * (def.drone ? 1.35 : 0.65);
+      const orbitR = def.drone ? 78 + Math.sin(this.animT * 2.6 + i) * 12 : def.reactiveShield ? 38 : 44;
+      w.x = rp.x + Math.cos(orbitA) * orbitR;
+      w.y = rp.y + Math.sin(orbitA) * orbitR;
+      if (w.kick > 0) w.kick = Math.max(0, w.kick - dt * 6);
+      w.cd -= dt;
+
+      if (def.reactiveShield || rp.downed) {
+        w.angle = orbitA;
+        return;
+      }
+
+      let target: Enemy | null = null;
+      let targetBeacon: EnergyBeacon | null = null;
+      let bestD = def.range;
+      const nearIdx = this.queryCollisionGrid(w.x, w.y, def.range + this.maxEnemyRadius);
+      for (let ni = 0; ni < nearIdx.length; ni++) {
+        const e = this.enemies[nearIdx[ni]];
+        if (!e || e.hp <= 0 || e.spawnWarn > 0) continue;
+        const d = Math.hypot(e.x - w.x, e.y - w.y);
+        if (d < bestD) {
+          bestD = d;
+          target = e;
+        }
+      }
+      if (!target) {
+        for (const bc of this.beacons) {
+          if (bc.hp <= 0) continue;
+          const d = Math.hypot(bc.x - w.x, bc.y - w.y);
+          if (d < bestD) {
+            bestD = d;
+            targetBeacon = bc;
+          }
+        }
+      }
+
+      const tx = target?.x ?? targetBeacon?.x;
+      const ty = target?.y ?? targetBeacon?.y;
+      if (tx === undefined || ty === undefined) {
+        w.angle = orbitA;
+        return;
+      }
+
+      const aim = Math.atan2(ty - w.y, tx - w.x);
+      w.angle = aim;
+      if (w.cd > 0) return;
+
+      const tierMult = Math.pow(1.42, w.tier - 1);
+      const baseDmg = Math.max(1, Math.round(def.baseDmg * tierMult * dmgMult));
+      const isCrit = Math.random() * 100 < rp.stats.crit;
+      const dmg = isCrit ? Math.round(baseDmg * 1.75) : baseDmg;
+      const cdBase = def.cooldown / Math.pow(1.06, w.tier - 1);
+      w.cd = Math.max(0.09, cdBase / atkMult);
+      w.kick = 1;
+
+      if (def.melee) {
+        if (target) {
+          const hitR = def.range + target.r;
+          if (Math.hypot(target.x - w.x, target.y - w.y) <= hitR) {
+            const prevHp = target.hp;
+            this.damageEnemy(
+              target, dmg, isCrit,
+              Math.cos(aim) * FEEL_CONFIG.knockback.melee,
+              Math.sin(aim) * FEEL_CONFIG.knockback.melee,
+              target.x, target.y, def.color,
+              { weaponRef: w, weaponTier: w.tier, attackerId: rp.id }
+            );
+            if (prevHp > 0 && target.hp <= 0) rp.kills += 1;
+          }
+        }
+        for (const bc of this.beacons) {
+          if (bc.hp > 0 && Math.hypot(bc.x - rp.x, bc.y - rp.y) <= def.range + bc.r) {
+            this.hitBeacon(bc);
+          }
+        }
+        for (const py of this.bossPylons) {
+          if (py.hp > 0 && Math.hypot(py.x - rp.x, py.y - rp.y) <= def.range + py.r) {
+            this.hitBossPylon(py, dmg);
+          }
+        }
+      } else {
+        const sp = def.speed || 560;
+        ws.bullets.push({
+          defId: w.defId,
+          x: w.x + Math.cos(aim) * 14,
+          y: w.y + Math.sin(aim) * 14,
+          vx: Math.cos(aim) * sp,
+          vy: Math.sin(aim) * sp,
+          dmg,
+          isCrit,
+          color: def.color,
+          hexColor: def.hexColor,
+          r: def.splash ? 7 : 5,
+          life: Math.max(0.55, (def.range + 120) / sp),
+          homing: Boolean(def.drone),
+          splash: def.splash ?? 0,
+          pierce: w.defId === 'railgun' ? 3 : w.defId === 'laser' ? 2 : 0,
+          hitSet: new Set<object>(),
+          weaponRef: w,
+          weaponTier: w.tier
+        });
+      }
+    });
+
+    // 更新远程玩家子弹与命中判定
+    for (const b of ws.bullets) {
+      b.life -= dt;
+      if (b.life <= 0) continue;
+      if (b.homing && this.enemies.length > 0) {
+        let best: Enemy | null = null;
+        let bd2 = 440 * 440;
+        const homingIdx = this.queryCollisionGrid(b.x, b.y, 440 + this.maxEnemyRadius);
+        for (let hi = 0; hi < homingIdx.length; hi++) {
+          const e = this.enemies[homingIdx[hi]];
+          if (!e || e.hp <= 0 || e.spawnWarn > 0) continue;
+          const dx = e.x - b.x;
+          const dy = e.y - b.y;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < bd2) { bd2 = d2; best = e; }
+        }
+        if (best) {
+          const desired = Math.atan2(best.y - b.y, best.x - b.x);
+          const sp = Math.hypot(b.vx, b.vy);
+          b.vx += (Math.cos(desired) * sp - b.vx) * Math.min(1, dt * 8);
+          b.vy += (Math.sin(desired) * sp - b.vy) * Math.min(1, dt * 8);
+        }
+      }
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+
+      const hitIdx = this.queryCollisionGrid(b.x, b.y, b.r + this.maxEnemyRadius);
+      for (let hi = 0; hi < hitIdx.length; hi++) {
+        const e = this.enemies[hitIdx[hi]];
+        if (!e || e.hp <= 0 || b.life <= 0 || b.hitSet.has(e) || e.spawnWarn > 0) continue;
+        const dx = e.x - b.x;
+        const dy = e.y - b.y;
+        const hitR = e.r + b.r;
+        if (dx * dx + dy * dy < hitR * hitR) {
+          b.hitSet.add(e);
+          const prevHp = e.hp;
+          const a = Math.atan2(b.vy, b.vx);
+          this.damageEnemy(
+            e, b.dmg, b.isCrit,
+            Math.cos(a) * FEEL_CONFIG.knockback.bullet,
+            Math.sin(a) * FEEL_CONFIG.knockback.bullet,
+            b.x, b.y, b.color,
+            { isDrone: b.defId === 'drone', weaponRef: b.weaponRef, weaponTier: b.weaponTier, attackerId: rp.id }
+          );
+          if (prevHp > 0 && e.hp <= 0) rp.kills += 1;
+          if (b.splash > 0) {
+            this.killRings.push({
+              x: b.x, y: b.y, rStart: 12, rEnd: b.splash,
+              life: 0.2, maxLife: 0.2, color: UI_THEME.accentOrange, lineW: 2.5, alpha: 0.65
+            });
+            const splashIdx = this.queryCollisionGrid(b.x, b.y, b.splash + this.maxEnemyRadius);
+            for (let ji = 0; ji < splashIdx.length; ji++) {
+              const e2 = this.enemies[splashIdx[ji]];
+              if (!e2 || e2 === e || e2.hp <= 0 || e2.spawnWarn > 0) continue;
+              const sx = e2.x - b.x;
+              const sy = e2.y - b.y;
+              const sr = b.splash + e2.r;
+              if (sx * sx + sy * sy <= sr * sr) {
+                const prev2 = e2.hp;
+                const sd = Math.hypot(sx, sy) || 1;
+                this.damageEnemy(
+                  e2, b.dmg, b.isCrit,
+                  (sx / sd) * FEEL_CONFIG.knockback.splash,
+                  (sy / sd) * FEEL_CONFIG.knockback.splash,
+                  b.x, b.y, UI_THEME.accentOrange,
+                  { isExplosion: true, weaponRef: b.weaponRef, weaponTier: b.weaponTier, attackerId: rp.id }
+                );
+                if (prev2 > 0 && e2.hp <= 0) rp.kills += 1;
+              }
+            }
+            b.life = 0;
+          } else if (b.pierce > 0) {
+            b.pierce -= 1;
+          } else {
+            b.life = 0;
+          }
+        }
+      }
+
+      if (b.life > 0) {
+        for (const bc of this.beacons) {
+          if (bc.hp > 0 && Math.hypot(bc.x - b.x, bc.y - b.y) < bc.r + b.r) {
+            this.hitBeacon(bc);
+            b.life = 0;
+            break;
+          }
+        }
+      }
+      if (b.life > 0) {
+        for (const py of this.bossPylons) {
+          if (py.hp > 0 && Math.hypot(py.x - b.x, py.y - b.y) < py.r + b.r) {
+            this.hitBossPylon(py, b.dmg);
+            b.life = 0;
+            break;
+          }
+        }
+      }
+    }
+    ws.bullets = ws.bullets.filter(b => b.life > 0);
+    ws.updateFx(dt);
+  }
+
+  private nextGuestReqId(): string {
+    this.guestReqSeq += 1;
+    return `${coopNet.myId}-${Date.now()}-${this.guestReqSeq}`;
+  }
+
+  private rollLevelUpOptions(): NetLevelUpPick[] {
+    return [...LEVELUP_POOL]
+      .sort(() => Math.random() - 0.5)
+      .slice(0, 3)
+      .map(opt => {
+        const roll = Math.random();
+        const tier: WeaponTier = roll > 0.9 ? 4 : roll > 0.65 ? 3 : roll > 0.35 ? 2 : 1;
+        return { name: opt.name, desc: opt.desc, tier, stats: { ...opt.stats } };
+      });
+  }
+
+  private applyStatDeltaToRemote(rp: RemotePlayerState, delta: StatDelta): void {
+    const s = rp.stats;
+    if (delta.maxHp) {
+      s.maxHp = Math.max(10, s.maxHp + delta.maxHp);
+      s.hp = Math.min(s.maxHp, s.hp + delta.maxHp);
+      rp.maxHp = s.maxHp;
+      rp.hp = Math.min(rp.maxHp, rp.hp + delta.maxHp);
+    }
+    if (delta.maxShield) {
+      s.maxShield = Math.max(0, s.maxShield + delta.maxShield);
+      s.shield = Math.min(s.maxShield, s.shield + delta.maxShield);
+      rp.maxShield = s.maxShield;
+      rp.shield = Math.min(rp.maxShield, rp.shield + delta.maxShield);
+    }
+    if (delta.speedPct) s.speedPct = Math.max(-45, s.speedPct + delta.speedPct);
+    if (delta.dmgPct) s.dmgPct += delta.dmgPct;
+    if (delta.atkSpd) s.atkSpd += delta.atkSpd;
+    if (delta.crit) s.crit = Math.min(100, s.crit + delta.crit);
+    if (delta.armor) s.armor += delta.armor;
+    if (delta.dodge) s.dodge = Math.min(60, s.dodge + delta.dodge);
+    if (delta.lifesteal) s.lifesteal = Math.min(40, s.lifesteal + delta.lifesteal);
+    if (delta.pickup) s.pickup = Math.max(30, s.pickup + delta.pickup);
+    if (delta.harvesting) s.harvesting = Math.max(0, s.harvesting + delta.harvesting);
+    if (delta.luck) s.luck += delta.luck;
+  }
+
+  private rollShopOfferFor(luck: number, equipped: EquippedWeapon[], allowModule = true): ShopOffer {
+    if (allowModule && Math.random() < 0.32) {
+      const moduleId = getRandomModuleId(this.wave, luck);
+      const price = getModuleShopPrice(moduleId, this.wave);
+      return { kind: 'module', moduleId, price, locked: false, bought: false };
+    }
+    const ids = Object.keys(WEAPON_DEFS) as WeaponId[];
+    let defId: WeaponId;
+    if (equipped.length > 0 && Math.random() < 0.35) {
+      const ownedTags = new Set(equipped.flatMap(w => WEAPON_DEFS[w.defId].tags));
+      const matched = ids.filter(id => WEAPON_DEFS[id].tags.some(t => ownedTags.has(t)));
+      defId = matched.length > 0 ? matched[Math.floor(Math.random() * matched.length)] : ids[Math.floor(Math.random() * ids.length)];
+    } else {
+      defId = ids[Math.floor(Math.random() * ids.length)];
+    }
+    const def = WEAPON_DEFS[defId];
+    const maxOpenTier: WeaponTier = clamp(Math.floor(this.wave / 2) + 2, 1, MAX_WEAPON_TIER) as WeaponTier;
+    const baseRoll = Math.random();
+    let tier: WeaponTier = 1;
+    if (this.wave >= 12 && baseRoll > 0.85) tier = Math.min(maxOpenTier, 5) as WeaponTier;
+    else if (this.wave >= 7 && baseRoll > 0.72) tier = Math.min(maxOpenTier, 4) as WeaponTier;
+    else if (this.wave >= 4 && baseRoll > 0.62) tier = Math.min(maxOpenTier, 3) as WeaponTier;
+    else if (this.wave >= 2 && baseRoll > 0.5) tier = Math.min(maxOpenTier, 2) as WeaponTier;
+    const luckBoostChance = Math.max(0, luck) * 1.4;
+    if (tier < maxOpenTier && Math.random() * 100 < luckBoostChance) {
+      tier = Math.min(maxOpenTier, tier + 1) as WeaponTier;
+    }
+    const price = Math.floor((def.basePrice * Math.pow(1.48, tier - 1) + this.wave * 1.8) * (1 + this.wave * 0.04));
+    return { kind: 'weapon', defId, tier, price, locked: false, bought: false };
+  }
+
+  private rerollRemoteShop(rp: RemotePlayerState, free = false): void {
+    if (!free) {
+      if (rp.gears < rp.rerollCost) return;
+      rp.gears -= rp.rerollCost;
+      rp.rerollCount += 1;
+      rp.rerollCost = Math.floor(3 + this.wave * 0.9 + rp.rerollCount * (1 + Math.floor(this.wave * 0.4)));
+    }
+    let moduleCount = rp.shopOffers.filter(o => o?.locked && !o.bought && o.kind === 'module').length;
+    for (let i = 0; i < 4; i++) {
+      if (rp.shopOffers[i]?.locked && !rp.shopOffers[i]?.bought) continue;
+      const offer = this.rollShopOfferFor(rp.stats.luck, rp.weaponSys.equipped, moduleCount < 1);
+      if (offer.kind === 'module') moduleCount += 1;
+      rp.shopOffers[i] = offer;
+    }
+  }
+
+  private enterCoopPrepPhase(): void {
+    this.drag.active = false;
+    this.drag.pointerId = null;
+    this.drag.dx = 0;
+    this.drag.dy = 0;
+    this.levelUpReturnTo = 'shop';
+    this.shopFromLevelUp = true;
+    this.shopAutoTimer = 45;
+    sound.waveEnd();
+
+    // 房主准备自己的升级/商店
+    if (this.pendingLevelUps > 0) {
+      this.levelUpRerollCost = 2;
+      this.rollLevelUpPicks();
+    }
+    this.rerollCount = 0;
+    this.rerollCost = Math.floor(3 + this.wave * 0.9);
+    this.rerollShop(true);
+
+    // 每个队友独立准备自己的升级选项与商店货架
+    for (const rp of this.remotePlayers) {
+      rp.shopReady = false;
+      if (rp.pendingLevelUps > 0) {
+        rp.levelUpRerollCost = 2;
+        rp.levelUpPicks = this.rollLevelUpOptions();
+      } else {
+        rp.levelUpPicks = [];
+      }
+      rp.rerollCount = 0;
+      rp.rerollCost = Math.floor(3 + this.wave * 0.9);
+      this.rerollRemoteShop(rp, true);
+    }
+
+    if (this.pendingLevelUps > 0) {
+      this.mode = 'levelup';
+      this.renderLevelUp();
+    } else {
+      this.openShop();
+    }
+    this.broadcastCoopSnapshot();
+  }
+
+  private handleHostCoopMessage(msg: NetMessage, senderId?: string): void {
+    const authId = senderId ?? ('id' in msg && typeof msg.id === 'string' ? msg.id : '');
+    if (msg.type === 'input') {
+      const rp = this.remotePlayers.find(p => p.id === authId);
+      if (rp) {
+        rp.mx = msg.mx;
+        rp.my = msg.my;
+      }
+      return;
+    }
+
+    if (
+      msg.type !== 'upgrade_select' &&
+      msg.type !== 'levelup_refresh' &&
+      msg.type !== 'shop_buy' &&
+      msg.type !== 'shop_refresh' &&
+      msg.type !== 'shop_lock' &&
+      msg.type !== 'shop_ready'
+    ) {
+      return;
+    }
+
+    // 阶段校验：仅允许在整备阶段（levelup / shop，含房主在整备期打开背包）处理购买、升级与准备请求
+    const effectiveMode = this.mode === 'inventory' ? this.returnMode : this.mode;
+    if (effectiveMode !== 'shop' && effectiveMode !== 'levelup') {
+      if (msg.type === 'shop_ready') {
+        console.warn('[COOP host] drop shop_ready (wrong mode):', { mode: this.mode, returnMode: this.returnMode, effectiveMode, authId });
+      }
+      return;
+    }
+    const rp = this.remotePlayers.find(p => p.id === authId);
+    if (!rp) {
+      if (msg.type === 'shop_ready') {
+        console.warn('[COOP host] drop shop_ready (player not found):', { authId, ids: this.remotePlayers.map(p => p.id) });
+      }
+      return;
+    }
+
+    // 幂等去重：防止重复扣费或重复发奖
+    if (rp.processedReqIds.has(msg.reqId)) return;
+    rp.processedReqIds.add(msg.reqId);
+    if (rp.processedReqIds.size > 200) {
+      const first = rp.processedReqIds.values().next().value;
+      if (first) rp.processedReqIds.delete(first);
+    }
+
+    if (msg.type === 'upgrade_select') {
+      if (rp.pendingLevelUps <= 0) return;
+      const opt = rp.levelUpPicks[msg.index];
+      if (!opt) return;
+      this.applyStatDeltaToRemote(rp, opt.stats);
+      rp.pickedUpgrades.push({ name: opt.name, desc: opt.desc, tier: opt.tier });
+      rp.pendingLevelUps -= 1;
+      rp.levelUpRerollCost = 2;
+      if (rp.pendingLevelUps > 0) {
+        rp.levelUpPicks = this.rollLevelUpOptions();
+      } else {
+        rp.levelUpPicks = [];
+      }
+      this.broadcastCoopSnapshot();
+      return;
+    }
+
+    if (msg.type === 'levelup_refresh') {
+      if (rp.pendingLevelUps <= 0 || rp.gears < rp.levelUpRerollCost) return;
+      rp.gears -= rp.levelUpRerollCost;
+      rp.levelUpRerollCost += 2;
+      rp.levelUpPicks = this.rollLevelUpOptions();
+      this.broadcastCoopSnapshot();
+      return;
+    }
+
+    if (msg.type === 'shop_buy') {
+      const offer = rp.shopOffers[msg.slot];
+      if (!offer || offer.bought || rp.gears < offer.price) return;
+      if (offer.kind === 'weapon' && offer.defId && offer.tier) {
+        if (!rp.weaponSys.canBuy(offer.defId, offer.tier)) return;
+        rp.gears -= offer.price;
+        rp.weaponSys.addWeapon(offer.defId, offer.tier);
+        offer.bought = true;
+        offer.locked = false;
+        if (rp.shopOffers.every(x => !x || x.bought)) {
+          this.rerollRemoteShop(rp, true);
+        }
+        this.broadcastCoopSnapshot();
+      } else if (offer.kind === 'module' && offer.moduleId) {
+        rp.gears -= offer.price;
+        rp.weaponSys.addModule(offer.moduleId);
+        offer.bought = true;
+        offer.locked = false;
+        if (rp.shopOffers.every(x => !x || x.bought)) {
+          this.rerollRemoteShop(rp, true);
+        }
+        this.broadcastCoopSnapshot();
+      }
+      return;
+    }
+
+    if (msg.type === 'shop_refresh') {
+      if (rp.gears < rp.rerollCost) return;
+      this.rerollRemoteShop(rp, false);
+      this.broadcastCoopSnapshot();
+      return;
+    }
+
+    if (msg.type === 'shop_lock') {
+      const offer = rp.shopOffers[msg.slot];
+      if (!offer || offer.bought) return;
+      offer.locked = !offer.locked;
+      this.broadcastCoopSnapshot();
+      return;
+    }
+
+    if (msg.type === 'shop_ready') {
+      console.info('[COOP host] recv shop_ready:', { authId, ready: msg.ready, mode: this.mode });
+      rp.shopReady = msg.ready;
+      if (this.mode === 'shop') {
+        this.renderShop();
+      }
+      this.broadcastCoopSnapshot();
+      return;
+    }
+  }
+
   private stepCoopHost(dt: number): void {
     const reviveRadius = 68;
     const reviveDuration = 2.5;
+    const pickupRadius = 56;
 
-    // 1. 移动远程队友 + 处理受击
+    // 0. 清理已断线离开房间的队友，避免幽灵占位与怪物持续拉扯
+    if (this.remotePlayers.length > 0) {
+      const aliveIds = new Set(coopNet.players.filter(p => !p.isHost).map(p => p.id));
+      for (let i = this.remotePlayers.length - 1; i >= 0; i--) {
+        const rp = this.remotePlayers[i];
+        if (!aliveIds.has(rp.id)) {
+          this.coopAvatarCache.delete(rp.id);
+          this.remotePlayers.splice(i, 1);
+          this.spawnText(this.player.x, this.player.y - 60, `${rp.name} 已断开连接`, UI_THEME.accentYellowHex, 16);
+        }
+      }
+    }
+
+    // M3.8：先刷新一次空间哈希网格，供远程武器索敌、追踪弹与碰撞复用
+    if (this.remotePlayers.length > 0 && this.enemies.length > 0) {
+      this.rebuildCollisionGrid();
+    }
+
+    // 1. 移动远程队友 + 动画/朝向 + 护盾再生/受击 + 独立拾取与独立武器开火
     for (const rp of this.remotePlayers) {
       if (rp.hurtCd > 0) rp.hurtCd = Math.max(0, rp.hurtCd - dt);
-      if (rp.downed) continue;
+      if (rp.hurtFlash > 0) rp.hurtFlash = Math.max(0, rp.hurtFlash - dt);
+      if (rp.downed) {
+        rp.walkPhase = 0;
+        rp.weaponSys.updateFx(dt);
+        continue;
+      }
+
+      if (rp.shield < rp.maxShield && rp.hurtCd <= 0) {
+        rp.shield = Math.min(rp.maxShield, rp.shield + 2.6 * dt);
+      }
 
       const len = Math.hypot(rp.mx, rp.my);
       if (len > 0.01) {
         const nx = len > 1 ? rp.mx / len : rp.mx;
         const ny = len > 1 ? rp.my / len : rp.my;
-        const spd = INITIAL_PLAYER_STATS.baseSpeed;
+        const spd = rp.stats.baseSpeed * Math.max(0.55, 1 + rp.stats.speedPct / 100);
         rp.x += nx * spd * dt;
         rp.y += ny * spd * dt;
+        rp.walkPhase += dt * 13;
+        if (Math.abs(nx) > 0.05) rp.facing = nx < 0 ? -1 : 1;
+      } else {
+        rp.walkPhase = 0;
       }
+
+      // 独立拾取：与房主一致的磁吸飞入动画，齿轮与经验归拾取者本人所有（M3.4/M3.5）
+      const rpPickupRange = Math.max(pickupRadius, rp.stats.pickup || 0);
+      for (let i = this.pickups.length - 1; i >= 0; i--) {
+        const pk = this.pickups[i];
+        const dx = rp.x - pk.x;
+        const dy = rp.y - pk.y;
+        const d = Math.hypot(dx, dy);
+        if (d < rpPickupRange) {
+          // 不置 pk.magnet，避免远处的房主在下一帧把正在飞向队友的掉落物吸走
+          const sp = 520;
+          const inv = 1 / Math.max(1, d);
+          pk.x += dx * inv * sp * dt;
+          pk.y += dy * inv * sp * dt;
+        }
+        if (d <= 32) {
+          if (pk.type === 'gear') {
+            rp.gears += pk.val;
+            if (pk.xp > 0) {
+              rp.xp += pk.xp;
+              while (rp.xp >= rp.nextXp) {
+                rp.xp -= rp.nextXp;
+                rp.level += 1;
+                rp.pendingLevelUps += 1;
+                rp.nextXp = Math.round(rp.nextXp * 1.38 + 8);
+              }
+            }
+          } else {
+            rp.hp = Math.min(rp.maxHp, rp.hp + pk.val);
+          }
+          this.pickups.splice(i, 1);
+        }
+      }
+
+      // 独立武器系统索敌与开火
+      this.stepRemotePlayerWeapons(rp, dt);
 
       if (rp.hurtCd <= 0) {
         for (const e of this.enemies) {
           if (e.hp <= 0 || e.spawnWarn > 0) continue;
           if (Math.hypot(e.x - rp.x, e.y - rp.y) < e.r + 18) {
-            rp.hurtCd = 0.55;
-            rp.hp = Math.max(0, rp.hp - e.dmg);
-            if (rp.hp <= 0) {
-              rp.downed = true;
-              rp.reviveProgress = 0;
-              this.spawnText(rp.x, rp.y - 40, `${rp.name} 倒地！`, UI_THEME.accentCyanHex, 16);
-            }
+            this.damageRemotePlayer(rp, e.dmg, 0.55);
             break;
           }
         }
@@ -1697,13 +2620,7 @@ export class GameScene extends Phaser.Scene {
         for (const eb of this.enemyBullets) {
           if (eb.life > 0 && Math.hypot(eb.x - rp.x, eb.y - rp.y) < eb.r + 18) {
             eb.life = 0;
-            rp.hurtCd = 0.45;
-            rp.hp = Math.max(0, rp.hp - eb.dmg);
-            if (rp.hp <= 0) {
-              rp.downed = true;
-              rp.reviveProgress = 0;
-              this.spawnText(rp.x, rp.y - 40, `${rp.name} 倒地！`, UI_THEME.accentCyanHex, 16);
-            }
+            this.damageRemotePlayer(rp, eb.dmg, 0.45);
             break;
           }
         }
@@ -1722,7 +2639,10 @@ export class GameScene extends Phaser.Scene {
         if (rp.reviveProgress >= 1) {
           rp.downed = false;
           rp.reviveProgress = 0;
+          rp.reviveCount += 1;
           rp.hp = Math.round(rp.maxHp * 0.5);
+          rp.shield = Math.min(rp.maxShield, Math.round(rp.maxShield * 0.5));
+          rp.hurtCd = 1.2;
           sound.pickup();
           this.spawnText(rp.x, rp.y - 42, `${rp.name} 已拉起！`, UI_THEME.accentGreenHex, 17);
         }
@@ -1738,7 +2658,10 @@ export class GameScene extends Phaser.Scene {
         if (this.localReviveProgress >= 1) {
           this.localDowned = false;
           this.localReviveProgress = 0;
+          this.localReviveCount += 1;
           this.player.stats.hp = Math.round(this.player.stats.maxHp * 0.5);
+          this.player.stats.shield = Math.min(this.player.stats.maxShield, Math.round(this.player.stats.maxShield * 0.5));
+          this.player.invuln = 1.2;
           sound.pickup();
           this.spawnText(this.player.x, this.player.y - 42, '已复活！', UI_THEME.accentGreenHex, 18);
         }
@@ -1757,95 +2680,260 @@ export class GameScene extends Phaser.Scene {
     this.netSyncTimer -= dt;
     if (this.netSyncTimer <= 0) {
       this.netSyncTimer = 0.05;
-      const pkt: NetStatePacket = {
-        type: 'state',
-        wave: this.wave,
-        waveTime: this.waveTime,
-        gears: this.gears,
-        xp: this.xp,
-        nextXp: this.nextXp,
-        level: this.level,
-        kills: this.killsTotal,
-        players: [
-          {
-            id: 'host',
-            name: '房主 (P1)',
-            x: Math.round(this.player.x),
-            y: Math.round(this.player.y),
-            hp: Math.ceil(this.player.stats.hp),
-            maxHp: this.player.stats.maxHp,
-            shield: Math.floor(this.player.stats.shield),
-            maxShield: this.player.stats.maxShield,
-            downed: this.localDowned,
-            reviveProgress: this.localReviveProgress,
-            color: 0xf59e0b
-          },
-          ...this.remotePlayers.map(rp => ({
-            id: rp.id,
-            name: rp.name,
-            x: Math.round(rp.x),
-            y: Math.round(rp.y),
-            hp: Math.ceil(rp.hp),
-            maxHp: rp.maxHp,
-            shield: Math.floor(rp.shield),
-            maxShield: rp.maxShield,
-            downed: rp.downed,
-            reviveProgress: rp.reviveProgress,
-            color: rp.color
-          }))
-        ],
-        enemies: this.enemies.map(e => ({
-          t: e.type,
-          bt: e.type === 'boss' ? e.bossTier : undefined,
-          x: Math.round(e.x),
-          y: Math.round(e.y),
-          r: e.r,
-          hp: Math.ceil(e.hp),
-          maxHp: e.maxHp,
-          phase: e.type === 'boss' ? e.phase : undefined,
-          sh: e.type === 'boss' ? e.shielded : undefined,
-          pz: e.type === 'boss' ? e.paralyzeTimer > 0 : undefined,
-          name: e.type === 'boss' ? e.displayName : undefined
-        })),
-        eBullets: this.enemyBullets.map(b => ({
-          x: Math.round(b.x),
-          y: Math.round(b.y),
-          r: b.r,
-          c: b.color
-        })),
-        missiles: this.bossMissiles.map(m => ({
-          x: Math.round(m.x),
-          y: Math.round(m.y),
-          r: m.r,
-          p: clamp(1 - m.timer / m.maxTimer, 0, 1)
-        })),
-        pylons: this.bossPylons.map(p => ({
-          x: Math.round(p.x),
-          y: Math.round(p.y),
-          r: p.r,
-          hp: Math.ceil(p.hp),
-          maxHp: p.maxHp,
-          ox: Math.round(p.owner.x),
-          oy: Math.round(p.owner.y)
-        })),
-        lasers: this.bossLasers.map(l => ({
-          x: Math.round(l.x),
-          y: Math.round(l.y),
-          a: l.angle,
-          len: l.length,
-          w: l.width,
-          cnt: l.count,
-          fire: l.warnTimer <= 0
-        })),
-        emps: this.bossEmpRings.map(emp => ({
-          x: Math.round(emp.x),
-          y: Math.round(emp.y),
-          r: Math.round(emp.r),
-          maxR: emp.maxR
-        }))
-      };
-      coopNet.broadcast(pkt);
+      this.broadcastCoopSnapshot();
     }
+  }
+
+  private broadcastCoopSnapshot(): void {
+    const effectiveMode = this.mode === 'inventory' ? this.returnMode : this.mode;
+    const hostMode: NetStatePacket['hostMode'] =
+      effectiveMode === 'shop'
+        ? 'shop'
+        : effectiveMode === 'levelup'
+          ? 'levelup'
+          : effectiveMode === 'paused'
+            ? 'paused'
+            : 'playing';
+    const includePrep = hostMode === 'shop' || hostMode === 'levelup';
+
+    this.netSeq += 1;
+    const r2 = (n: number) => Math.round(n * 100) / 100;
+    const bosses = this.enemies.filter(e => e.type === 'boss');
+    const nonBosses = this.enemies.filter(e => e.type !== 'boss');
+    const cappedEnemies = nonBosses.length + bosses.length > 180
+      ? [
+          ...bosses,
+          ...nonBosses
+            .sort((a, b) => Math.hypot(a.x - this.player.x, a.y - this.player.y) - Math.hypot(b.x - this.player.x, b.y - this.player.y))
+            .slice(0, Math.max(0, 180 - bosses.length))
+        ]
+      : this.enemies;
+
+    const pkt: NetStatePacket = {
+      type: 'state',
+      roomCode: coopNet.roomCode,
+      seq: this.netSeq,
+      timestamp: Date.now(),
+      hostMode,
+      shopTimer: includePrep ? Math.max(0, this.shopAutoTimer) : undefined,
+      wave: this.wave,
+      waveTime: Math.round(this.waveTime * 10) / 10,
+      gears: this.gears,
+      xp: this.xp,
+      nextXp: this.nextXp,
+      level: this.level,
+      kills: this.killsTotal,
+      players: [
+        {
+          id: 'host',
+          name: '房主 (P1)',
+          seat: 1,
+          characterId: this.player.characterId,
+          x: Math.round(this.player.x),
+          y: Math.round(this.player.y),
+          facing: this.player.facing,
+          walkPhase: r2(this.player.walkPhase),
+          hurtFlash: r2(this.player.hurtFlash),
+          hp: Math.ceil(this.player.stats.hp),
+          maxHp: this.player.stats.maxHp,
+          shield: Math.floor(this.player.stats.shield),
+          maxShield: this.player.stats.maxShield,
+          xp: this.xp,
+          nextXp: this.nextXp,
+          level: this.level,
+          gears: this.gears,
+          pendingLevelUps: includePrep ? this.pendingLevelUps : undefined,
+          shopReady: includePrep ? (effectiveMode === 'shop') : undefined,
+          downed: this.localDowned,
+          reviveProgress: r2(this.localReviveProgress),
+          reviveCount: this.localReviveCount,
+          color: 0xff4757,
+          weapons: this.weaponSys.equipped.map(w => ({
+            defId: w.defId,
+            tier: w.tier,
+            x: Math.round(w.x),
+            y: Math.round(w.y),
+            angle: r2(w.angle),
+            kick: r2(w.kick),
+            modules: includePrep && w.modules?.length ? [...w.modules] : undefined
+          }))
+        },
+        ...this.remotePlayers.map(rp => ({
+          id: rp.id,
+          name: rp.name,
+          seat: rp.seat,
+          characterId: rp.characterId,
+          x: Math.round(rp.x),
+          y: Math.round(rp.y),
+          facing: rp.facing,
+          walkPhase: r2(rp.walkPhase),
+          hurtFlash: r2(rp.hurtFlash),
+          hp: Math.ceil(rp.hp),
+          maxHp: rp.maxHp,
+          shield: Math.floor(rp.shield),
+          maxShield: rp.maxShield,
+          xp: rp.xp,
+          nextXp: rp.nextXp,
+          level: rp.level,
+          gears: rp.gears,
+          pendingLevelUps: includePrep ? rp.pendingLevelUps : undefined,
+          levelUpPicks: includePrep ? rp.levelUpPicks : undefined,
+          levelUpRerollCost: includePrep ? rp.levelUpRerollCost : undefined,
+          shopOffers: includePrep ? rp.shopOffers : undefined,
+          rerollCost: includePrep ? rp.rerollCost : undefined,
+          shopReady: includePrep ? rp.shopReady : undefined,
+          stats: includePrep ? { ...rp.stats } : undefined,
+          moduleInventory: includePrep ? [...rp.weaponSys.moduleInventory] : undefined,
+          downed: rp.downed,
+          reviveProgress: r2(rp.reviveProgress),
+          reviveCount: rp.reviveCount,
+          color: rp.color,
+          weapons: rp.weaponSys.equipped.map(w => ({
+            defId: w.defId,
+            tier: w.tier,
+            x: Math.round(w.x),
+            y: Math.round(w.y),
+            angle: r2(w.angle),
+            kick: r2(w.kick),
+            modules: includePrep && w.modules?.length ? [...w.modules] : undefined
+          }))
+        }))
+      ],
+      enemies: cappedEnemies.map(e => ({
+        t: e.type,
+        bt: e.type === 'boss' ? e.bossTier : undefined,
+        x: Math.round(e.x),
+        y: Math.round(e.y),
+        r: e.r,
+        hp: Math.ceil(e.hp),
+        maxHp: e.maxHp,
+        phase: e.type === 'boss' ? e.phase : undefined,
+        sh: e.type === 'boss' ? e.shielded : undefined,
+        pz: e.type === 'boss' ? e.paralyzeTimer > 0 : undefined,
+        as: e.auraShielded || undefined,
+        fl: e.flash > 0 ? r2(e.flash) : undefined,
+        sq: e.squash > 0.01 ? r2(e.squash) : undefined,
+        fm: e.type === 'bomber' && e.fuseState === 'arming'
+          ? r2(clamp(1 - e.fuseTimer / Math.max(0.05, e.fuseMax), 0, 1))
+          : undefined,
+        sw: e.spawnWarn > 0 ? r2(e.spawnWarn) : undefined,
+        name: e.type === 'boss' ? e.displayName : undefined
+      })),
+      eBullets: this.enemyBullets.slice(0, 140).map(b => ({
+        x: Math.round(b.x),
+        y: Math.round(b.y),
+        vx: Math.round(b.vx),
+        vy: Math.round(b.vy),
+        r: b.r,
+        c: b.color,
+        sub: b.isSub || undefined
+      })),
+      pBullets: [
+        ...this.weaponSys.bullets.slice(0, 60),
+        ...this.remotePlayers.flatMap(rp => rp.weaponSys.bullets.slice(0, 40))
+      ].slice(0, 120).map(b => ({
+        x: Math.round(b.x),
+        y: Math.round(b.y),
+        vx: Math.round(b.vx),
+        vy: Math.round(b.vy),
+        r: b.r,
+        c: b.color,
+        k: b.defId,
+        cl: b.isCluster || undefined,
+        ov: b.isOverloaded || undefined
+      })),
+      pickups: [
+        ...this.pickups.filter(p => p.type === 'heal'),
+        ...this.pickups.filter(p => p.type !== 'heal')
+      ].slice(0, 100).map(p => ({
+        x: Math.round(p.x),
+        y: Math.round(p.y),
+        k: p.type
+      })),
+      beacons: this.beacons.map(b => ({
+        x: Math.round(b.x),
+        y: Math.round(b.y),
+        fl: b.flash > 0 || undefined
+      })),
+      rings: this.killRings.length > 0
+        ? this.killRings.slice(0, 20).map(ring => {
+            const t = 1 - ring.life / Math.max(0.01, ring.maxLife);
+            return {
+              x: Math.round(ring.x),
+              y: Math.round(ring.y),
+              r: Math.round(ring.rStart + (ring.rEnd - ring.rStart) * t),
+              lw: ring.lineW,
+              c: ring.color,
+              a: r2((ring.life / Math.max(0.01, ring.maxLife)) * ring.alpha)
+            };
+          })
+        : undefined,
+      beams: [
+        ...this.weaponSys.beams,
+        ...this.remotePlayers.flatMap(rp => rp.weaponSys.beams)
+      ].slice(0, 16).map(b => ({
+        x1: Math.round(b.x1),
+        y1: Math.round(b.y1),
+        x2: Math.round(b.x2),
+        y2: Math.round(b.y2),
+        w: b.width,
+        c: b.color,
+        a: r2(Math.max(0, b.life / Math.max(0.01, b.maxLife)))
+      })),
+      slashes: [
+        ...this.weaponSys.slashes,
+        ...this.remotePlayers.flatMap(rp => rp.weaponSys.slashes)
+      ].slice(0, 16).map(s => ({
+        x: Math.round(s.x),
+        y: Math.round(s.y),
+        ang: r2(s.angle),
+        rng: Math.round(s.range),
+        c: s.color,
+        a: r2(Math.max(0, s.life / Math.max(0.01, s.maxLife)))
+      })),
+      bolts: [
+        ...this.weaponSys.lightnings,
+        ...this.remotePlayers.flatMap(rp => rp.weaponSys.lightnings)
+      ].slice(0, 24).map(l => ({
+        x1: Math.round(l.x1),
+        y1: Math.round(l.y1),
+        x2: Math.round(l.x2),
+        y2: Math.round(l.y2),
+        a: r2(Math.max(0, l.life / 0.16))
+      })),
+      missiles: this.bossMissiles.map(m => ({
+        x: Math.round(m.x),
+        y: Math.round(m.y),
+        r: m.r,
+        p: clamp(1 - m.timer / m.maxTimer, 0, 1)
+      })),
+      pylons: this.bossPylons.map(p => ({
+        x: Math.round(p.x),
+        y: Math.round(p.y),
+        r: p.r,
+        hp: Math.ceil(p.hp),
+        maxHp: p.maxHp,
+        ox: Math.round(p.owner.x),
+        oy: Math.round(p.owner.y),
+        fl: p.flash > 0 || undefined
+      })),
+      lasers: this.bossLasers.map(l => ({
+        x: Math.round(l.x),
+        y: Math.round(l.y),
+        a: l.angle,
+        len: l.length,
+        w: l.width,
+        cnt: l.count,
+        fire: l.warnTimer <= 0
+      })),
+      emps: this.bossEmpRings.map(emp => ({
+        x: Math.round(emp.x),
+        y: Math.round(emp.y),
+        r: Math.round(emp.r),
+        maxR: emp.maxR
+      }))
+    };
+    coopNet.broadcast(pkt);
   }
 
   private stepGameplay(dt: number): void {
@@ -1881,7 +2969,12 @@ export class GameScene extends Phaser.Scene {
 
     if (this.empSlowTimer > 0) this.empSlowTimer = Math.max(0, this.empSlowTimer - dt);
     const moveDt = this.empSlowTimer > 0 ? dt * 0.65 : dt;
-    this.player.update(moveDt, mx, my);
+    if (this.localDowned) {
+      this.player.walkPhase = 0;
+      this.player.hurtFlash = Math.max(0, this.player.hurtFlash - dt);
+    } else {
+      this.player.update(moveDt, mx, my);
+    }
 
     // 相机平滑跟随玩家
     const targetCamX = this.player.x - GAME_WIDTH / 2;
@@ -1890,24 +2983,48 @@ export class GameScene extends Phaser.Scene {
     this.camX += (targetCamX - this.camX) * camLerp;
     this.camY += (targetCamY - this.camY) * camLerp;
 
-    // 软边界刷怪曲线：安全区内成群割草，靠近边界加速，越界指数级暴增
-    const outDist = Math.max(
+    // 软边界刷怪曲线：安全区内成群割草，靠近边界加速，越界指数级暴增（联机下检测所有存活玩家）
+    const localOutDist = Math.max(
       0,
       Math.abs(this.player.x) - WORLD_SAFE_HALF_W,
       Math.abs(this.player.y) - WORLD_SAFE_HALF_H
     );
-    const nearDist = Math.max(
+    const localNearDist = Math.max(
       0,
-      Math.max(
-        Math.abs(this.player.x) - (WORLD_SAFE_HALF_W - WORLD_WARN_BAND),
-        Math.abs(this.player.y) - (WORLD_SAFE_HALF_H - WORLD_WARN_BAND)
-      )
+      Math.abs(this.player.x) - (WORLD_SAFE_HALF_W - WORLD_WARN_BAND),
+      Math.abs(this.player.y) - (WORLD_SAFE_HALF_H - WORLD_WARN_BAND)
     );
+    let outDist = !this.localDowned ? localOutDist : 0;
+    let nearDist = !this.localDowned ? localNearDist : 0;
+    const outPlayers: Array<{ x: number; y: number; outDist: number }> = [];
+    const nearPlayers: Array<{ x: number; y: number; outDist: number }> = [];
+    if (!this.localDowned) {
+      if (localOutDist > 0) outPlayers.push({ x: this.player.x, y: this.player.y, outDist: localOutDist });
+      else if (localNearDist > 0) nearPlayers.push({ x: this.player.x, y: this.player.y, outDist: 0 });
+    }
+    if (this.coopRole === 'host' && this.remotePlayers.length > 0) {
+      for (const rp of this.remotePlayers) {
+        if (rp.downed) continue;
+        const rOut = Math.max(
+          0,
+          Math.abs(rp.x) - WORLD_SAFE_HALF_W,
+          Math.abs(rp.y) - WORLD_SAFE_HALF_H
+        );
+        const rNear = Math.max(
+          0,
+          Math.abs(rp.x) - (WORLD_SAFE_HALF_W - WORLD_WARN_BAND),
+          Math.abs(rp.y) - (WORLD_SAFE_HALF_H - WORLD_WARN_BAND)
+        );
+        if (rOut > outDist) outDist = rOut;
+        if (rNear > nearDist) nearDist = rNear;
+        if (rOut > 0) outPlayers.push({ x: rp.x, y: rp.y, outDist: rOut });
+        else if (rNear > 0) nearPlayers.push({ x: rp.x, y: rp.y, outDist: 0 });
+      }
+    }
 
     const bossAliveBeforeSpawn = this.enemies.some(e => e.type === 'boss' && e.hp > 0);
     const waveCfg = getWaveSpawnConfig(this.wave);
     const hardCap = getHardEnemyCap(this.wave);
-    // W20+ 常规上限随波次逐步抬升至最高 850
     const baseCap = Math.min(hardCap, this.wave <= 20 ? waveCfg.maxEnemies : hardCap);
     let maxEnemies = bossAliveBeforeSpawn ? Math.max(16, Math.round(baseCap * 0.25)) : baseCap;
     let interval = Math.max(0.08, waveCfg.interval / this.difficulty.spawnMult) * (bossAliveBeforeSpawn ? 3.0 : 1);
@@ -1915,17 +3032,17 @@ export class GameScene extends Phaser.Scene {
     const isNearOrOut = nearDist > 0 || outDist > 0;
     const spawnWaveLevel = isNearOrOut ? this.wave + 2 : this.wave;
 
-    // 边界警报轻柔音效
+    // 边界警报轻柔音效（按本地玩家自身位置提示，避免队友越界误响）
     this.alarmSoundCd = Math.max(0, this.alarmSoundCd - dt);
-    if (outDist > 0 && this.alarmSoundCd <= 0) {
+    if (localOutDist > 0 && this.alarmSoundCd <= 0) {
       sound.alarm(true);
       this.alarmSoundCd = 0.95;
-    } else if (nearDist > 0 && this.alarmSoundCd <= 0) {
+    } else if (localNearDist > 0 && this.alarmSoundCd <= 0) {
       sound.alarm(false);
       this.alarmSoundCd = 1.7;
     }
 
-    // 仅在踏出边界（outDist > 0）后才指数级加速刷怪，越远越快直至上限；边界内不加速
+    // 仅在任意存活玩家踏出边界（outDist > 0）后才指数级加速刷怪，越远越快直至上限；边界内不加速
     if (outDist > 0) {
       const expFactor = Math.min(18, Math.pow(1.012, outDist));
       maxEnemies = Math.min(hardCap, Math.round(baseCap + (hardCap - baseCap) * Math.min(1, (expFactor - 1) / 5)));
@@ -1937,7 +3054,15 @@ export class GameScene extends Phaser.Scene {
       this.spawnTimer -= dt;
       if (this.spawnTimer <= 0 && this.enemies.length < maxEnemies) {
         const spawnN = Math.min(packSize, maxEnemies - this.enemies.length);
-        for (let i = 0; i < spawnN; i++) this.spawnEnemy(undefined, isNearOrOut, spawnWaveLevel, outDist);
+        const penaltyPool = outPlayers.length > 0 ? outPlayers : nearPlayers;
+        for (let i = 0; i < spawnN; i++) {
+          if (penaltyPool.length > 0) {
+            const target = penaltyPool[Math.floor(Math.random() * penaltyPool.length)];
+            this.spawnEnemy(undefined, true, spawnWaveLevel, target.outDist, target);
+          } else {
+            this.spawnEnemy(undefined, false, spawnWaveLevel, 0);
+          }
+        }
         this.spawnTimer = interval;
       }
       this.beaconTimer -= dt;
@@ -1947,14 +3072,17 @@ export class GameScene extends Phaser.Scene {
       }
     }
 
-    this.stepWeapons(dt);
+    if (!this.localDowned) {
+      this.stepWeapons(dt);
+    }
     this.stepBullets(dt);
 
     for (const e of this.enemies) {
+      const target = this.pickEnemyTarget(e, dt);
       e.update(
         dt,
-        this.player.x,
-        this.player.y,
+        target.x,
+        target.y,
         b => this.enemyBullets.push(b),
         () => {
           // Boss 召唤精英小队：shooter + tank + dasher 各 3 只 = 9 只，围绕 Boss 圆环出现
@@ -2058,25 +3186,43 @@ export class GameScene extends Phaser.Scene {
       }
     }
 
-    // Phase 1: 护盾支援怪光环刷新（节流每 0.12s 扫描一次）
+    // Phase 1: 护盾支援怪光环刷新（节流 + 平方距离优化）
     this.shielderScanCd -= dt;
     if (this.shielderScanCd <= 0) {
       this.shielderScanCd = PHASE1_CONFIG.shielder.scanInterval;
-      const shielders = this.enemies.filter(e => e.type === 'shielder' && e.hp > 0 && e.spawnWarn <= 0);
-      const auraR = PHASE1_CONFIG.shielder.auraRadius;
-      for (const e of this.enemies) {
-        if (e.type === 'boss' || e.type === 'shielder' || e.hp <= 0) {
-          e.auraShielded = false;
-          continue;
+      const shielders: Enemy[] = [];
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        e.auraShielded = false;
+        if (e.type === 'shielder' && e.hp > 0 && e.spawnWarn <= 0) {
+          shielders.push(e);
         }
-        e.auraShielded = shielders.some(s => Math.hypot(e.x - s.x, e.y - s.y) <= auraR);
+      }
+      if (shielders.length > 0) {
+        this.rebuildCollisionGrid();
+        const auraR = PHASE1_CONFIG.shielder.auraRadius;
+        const auraRSq = auraR * auraR;
+        for (let si = 0; si < shielders.length; si++) {
+          const s = shielders[si];
+          const nearIdx = this.queryCollisionGrid(s.x, s.y, auraR + this.maxEnemyRadius);
+          for (let ni = 0; ni < nearIdx.length; ni++) {
+            const e = this.enemies[nearIdx[ni]];
+            if (!e || e.auraShielded || e.type === 'boss' || e.type === 'shielder' || e.hp <= 0) continue;
+            const dx = e.x - s.x;
+            const dy = e.y - s.y;
+            if (dx * dx + dy * dy <= auraRSq) {
+              e.auraShielded = true;
+            }
+          }
+        }
       }
     }
 
-    // 保留仍在引信预警中的死亡自爆怪直到引爆完成
+    // 保留仍在引信预警中的死亡自爆怪直到引爆完成（联机下以任意存活玩家为基准避免误删队友周围怪物）
+    const enemyCullDistSq = 1650 * 1650;
     this.enemies = this.enemies.filter(e =>
       (e.hp > 0 || (e.type === 'bomber' && e.fuseState === 'arming')) &&
-      (e.type === 'boss' || Math.hypot(e.x - this.player.x, e.y - this.player.y) < 1650)
+      (e.type === 'boss' || this.isWithinAnyAlivePlayer(e.x, e.y, enemyCullDistSq))
     );
     if (this.enableSolidCollision) this.resolveSolidCollisions();
     this.beacons = this.beacons.filter(b => b.hp > 0);
@@ -2181,11 +3327,13 @@ export class GameScene extends Phaser.Scene {
           continue;
         }
       }
-      if (Math.hypot(eb.x - this.player.x, eb.y - this.player.y) < eb.r + this.player.r - 3) {
+      const pDx = eb.x - this.player.x;
+      const pDy = eb.y - this.player.y;
+      const hitR = eb.r + this.player.r - 3;
+      if (pDx * pDx + pDy * pDy < hitR * hitR) {
         this.damagePlayer(eb.dmg);
         eb.life = 0;
-      }
-      if (Math.hypot(eb.x - this.player.x, eb.y - this.player.y) > 950) {
+      } else if (!this.isWithinAnyAlivePlayer(eb.x, eb.y, 950 * 950)) {
         eb.life = 0;
       }
     }
@@ -2207,8 +3355,13 @@ export class GameScene extends Phaser.Scene {
     }
     this.pickups = this.pickups.filter(p => p.life > 0);
 
-    // 战斗中升级：立即暂停 → 先连续选完所有强化 → 再进入 1 次商店买武器
-    if (this.pendingLevelUps > 0 && this.mode === 'playing') {
+    // 战斗中升级：立即暂停 → 先连续选完所有强化 → 再进入 1 次商店买武器（联机模式下任一玩家升级则全队同步进入独立整备阶段）
+    const remoteHasLevelUp = this.coopRole === 'host' && this.remotePlayers.some(rp => rp.pendingLevelUps > 0);
+    if ((this.pendingLevelUps > 0 || remoteHasLevelUp) && this.mode === 'playing') {
+      if (this.coopRole === 'host') {
+        this.enterCoopPrepPhase();
+        return;
+      }
       this.drag.active = false;
       this.drag.pointerId = null;
       this.drag.dx = 0;
@@ -2634,19 +3787,37 @@ export class GameScene extends Phaser.Scene {
     return 1.0;
   }
 
-  private resolveSolidCollisions(): void {
-    const enemies = this.enemies;
-    const cellSize = 64;
-    const grid = new Map<number, number[]>();
-    const keyOf = (cx: number, cy: number): number => ((cx + 32768) << 16) ^ (cy + 32768);
+  private isWithinAnyAlivePlayer(x: number, y: number, maxDistSq: number): boolean {
+    const hDx = x - this.player.x;
+    const hDy = y - this.player.y;
+    if (hDx * hDx + hDy * hDy <= maxDistSq) return true;
+    if (this.coopRole !== 'host' || this.remotePlayers.length === 0) return false;
+    for (let i = 0; i < this.remotePlayers.length; i++) {
+      const rp = this.remotePlayers[i];
+      if (rp.downed) continue;
+      const rDx = x - rp.x;
+      const rDy = y - rp.y;
+      if (rDx * rDx + rDy * rDy <= maxDistSq) return true;
+    }
+    return false;
+  }
 
-    // 1. 构建空间哈希网格（O(N) 避免后期怪潮卡顿）
+  private collisionGridKey(cx: number, cy: number): number {
+    return ((cx + 32768) << 16) ^ (cy + 32768);
+  }
+
+  /** M3.8 空间哈希网格重建（复用桶数组降低 W25+ GC 抖动，同时记录最大怪物半径） */
+  private rebuildCollisionGrid(): void {
+    const enemies = this.enemies;
+    const cellSize = this.collisionCellSize;
+    const grid = this.collisionGrid;
+    for (const bucket of grid.values()) bucket.length = 0;
+    let maxR = 24;
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (e.hp <= 0 || e.spawnWarn > 0) continue;
-      const cx = Math.floor(e.x / cellSize);
-      const cy = Math.floor(e.y / cellSize);
-      const k = keyOf(cx, cy);
+      if (e.r > maxR) maxR = e.r;
+      const k = this.collisionGridKey(Math.floor(e.x / cellSize), Math.floor(e.y / cellSize));
       let bucket = grid.get(k);
       if (!bucket) {
         bucket = [];
@@ -2654,6 +3825,39 @@ export class GameScene extends Phaser.Scene {
       }
       bucket.push(i);
     }
+    this.maxEnemyRadius = maxR;
+  }
+
+  /** M3.8 基于空间哈希网格的圆形邻域查询（复用缓存数组，零临时分配） */
+  private queryCollisionGrid(x: number, y: number, radius: number): number[] {
+    const out = this.gridQueryBuf;
+    out.length = 0;
+    const cellSize = this.collisionCellSize;
+    const minCx = Math.floor((x - radius) / cellSize);
+    const maxCx = Math.floor((x + radius) / cellSize);
+    const minCy = Math.floor((y - radius) / cellSize);
+    const maxCy = Math.floor((y + radius) / cellSize);
+    const grid = this.collisionGrid;
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const bucket = grid.get(this.collisionGridKey(cx, cy));
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          out.push(bucket[bi]);
+        }
+      }
+    }
+    return out;
+  }
+
+  private resolveSolidCollisions(): void {
+    const enemies = this.enemies;
+    const cellSize = this.collisionCellSize;
+    const grid = this.collisionGrid;
+    const keyOf = (cx: number, cy: number): number => this.collisionGridKey(cx, cy);
+
+    // 1. 构建空间哈希网格
+    this.rebuildCollisionGrid();
 
     // 2. 怪物 ↔ 怪物 实体碰撞分离（按质量反比推开，Boss/坦克更稳重）
     for (let i = 0; i < enemies.length; i++) {
@@ -2730,14 +3934,19 @@ export class GameScene extends Phaser.Scene {
   }
 
   private stepBullets(dt: number): void {
+    if (this.weaponSys.bullets.length > 0 && this.enemies.length > 0) {
+      this.rebuildCollisionGrid();
+    }
     for (const b of this.weaponSys.bullets) {
       b.life -= dt;
+      if (b.life <= 0) continue;
       if (b.homing && this.enemies.length > 0) {
         let best: Enemy | null = null;
         let bd2 = 440 * 440;
-        for (let i = 0; i < this.enemies.length; i++) {
-          const e = this.enemies[i];
-          if (e.hp <= 0) continue;
+        const homingIdx = this.queryCollisionGrid(b.x, b.y, 440 + this.maxEnemyRadius);
+        for (let hi = 0; hi < homingIdx.length; hi++) {
+          const e = this.enemies[homingIdx[hi]];
+          if (!e || e.hp <= 0) continue;
           const dx = e.x - b.x;
           const dy = e.y - b.y;
           const d2 = dx * dx + dy * dy;
@@ -2759,9 +3968,10 @@ export class GameScene extends Phaser.Scene {
         continue;
       }
 
-      for (let i = 0; i < this.enemies.length; i++) {
-        const e = this.enemies[i];
-        if (e.hp <= 0 || b.life <= 0 || b.hitSet.has(e) || e.spawnWarn > 0) continue;
+      const hitIdx = this.queryCollisionGrid(b.x, b.y, b.r + this.maxEnemyRadius);
+      for (let hi = 0; hi < hitIdx.length; hi++) {
+        const e = this.enemies[hitIdx[hi]];
+        if (!e || e.hp <= 0 || b.life <= 0 || b.hitSet.has(e) || e.spawnWarn > 0) continue;
         const dx = e.x - b.x;
         const dy = e.y - b.y;
         const hitR = e.r + b.r;
@@ -2775,9 +3985,10 @@ export class GameScene extends Phaser.Scene {
               x: b.x, y: b.y, rStart: 14, rEnd: b.splash,
               life: 0.22, maxLife: 0.22, color: b.isCluster ? 0xfbbf24 : UI_THEME.accentOrange, lineW: 3, alpha: 0.72
             });
-            for (let j = 0; j < this.enemies.length; j++) {
-              const e2 = this.enemies[j];
-              if (e2.hp <= 0) continue;
+            const splashIdx = this.queryCollisionGrid(b.x, b.y, b.splash + this.maxEnemyRadius);
+            for (let ji = 0; ji < splashIdx.length; ji++) {
+              const e2 = this.enemies[splashIdx[ji]];
+              if (!e2 || e2.hp <= 0) continue;
               const sx = e2.x - b.x;
               const sy = e2.y - b.y;
               const sr = b.splash + e2.r;
@@ -2886,6 +4097,11 @@ export class GameScene extends Phaser.Scene {
   }
 
   private addModalPanel(x: number, y: number, w: number, h: number, accent: number = UI_THEME.accentOrange, headerHeight = 52): Phaser.GameObjects.Graphics {
+    const blocker = this.add.zone(GAME_WIDTH / 2, GAME_HEIGHT / 2, 7280, 6720)
+      .setOrigin(0.5)
+      .setDepth(39)
+      .setInteractive();
+    this.modalObjects.push(blocker);
     const g = this.add.graphics().setDepth(40);
     g.fillStyle(UI_THEME.backdrop, 0.84);
     g.fillRect(-3000, -3000, 7280, 6720);
@@ -3355,6 +4571,18 @@ export class GameScene extends Phaser.Scene {
   /** 道具/武器/模块高清详情弹窗（按实测文本高度自动排版，杜绝重叠） */
   private openDetailPopup(payload: ItemDetailPayload): void {
     this.closeDetailPopup();
+    // 全屏拦截层：阻止穿透到背后商店/背包按钮；背包内点击空白处关闭详情，商店内仅拦截不关闭
+    const backdropBlocker = this.add.zone(GAME_WIDTH / 2, GAME_HEIGHT / 2, 7280, 6720)
+      .setOrigin(0.5)
+      .setDepth(59)
+      .setInteractive();
+    if (this.mode !== 'shop') {
+      backdropBlocker.on('pointerdown', () => {
+        this.closeDetailPopup();
+      });
+    }
+    this.detailObjects.push(backdropBlocker);
+
     const g = this.add.graphics().setDepth(60);
     g.fillStyle(UI_THEME.backdrop, 0.85);
     g.fillRect(-3000, -3000, 7280, 6720);
@@ -3464,6 +4692,13 @@ export class GameScene extends Phaser.Scene {
       extra.setY(cursorY);
       this.detailObjects.push(extra);
     }
+
+    // 卡片本体拦截层：防止点击卡片内部误关详情或穿透到底下按钮
+    const cardBlocker = this.add.zone(px + pw / 2, py + ph / 2, pw, ph)
+      .setOrigin(0.5)
+      .setDepth(61)
+      .setInteractive();
+    this.detailObjects.push(cardBlocker);
 
     const closeBtn = createIndustrialButton(this, cx, py + ph - 24 - btnH / 2, 184, btnH, '关闭', 'secondary', () => {
       this.closeDetailPopup();
@@ -3581,9 +4816,20 @@ export class GameScene extends Phaser.Scene {
 
   private closeInventory(): void {
     this.closeDetailPopup();
-    if (this.returnMode === 'shop') this.renderShop();
-    else if (this.returnMode === 'paused') this.openPauseMenu();
-    else { this.clearModal(); this.mode = 'playing'; }
+    if (this.returnMode === 'shop') {
+      this.mode = 'shop';
+      this.guestPrepRenderedKey = '';
+      this.renderShop();
+    } else if (this.returnMode === 'levelup') {
+      this.mode = 'levelup';
+      this.guestPrepRenderedKey = '';
+      this.renderLevelUp();
+    } else if (this.returnMode === 'paused') {
+      this.openPauseMenu();
+    } else {
+      this.clearModal();
+      this.mode = 'playing';
+    }
   }
 
   private rollLevelUpPicks(): void {
@@ -3703,6 +4949,11 @@ export class GameScene extends Phaser.Scene {
         pickHint.setColor(UI_THEME.textSecondary);
       });
       zone.on('pointerdown', () => {
+        if (this.coopRole === 'guest') {
+          sound.buy();
+          coopNet.sendAction({ type: 'upgrade_select', reqId: this.nextGuestReqId(), index: i });
+          return;
+        }
         sound.buy();
         this.player.applyDelta(opt.stats);
         this.pickedUpgrades.push({ name: opt.name, desc: opt.desc, tier: opt.tier });
@@ -3726,6 +4977,11 @@ export class GameScene extends Phaser.Scene {
       'secondary',
       () => {
         if (this.gears < this.levelUpRerollCost) return;
+        if (this.coopRole === 'guest') {
+          sound.pickup();
+          coopNet.sendAction({ type: 'levelup_refresh', reqId: this.nextGuestReqId() });
+          return;
+        }
         this.gears -= this.levelUpRerollCost;
         this.levelUpRerollCost += 2;
         sound.pickup();
@@ -4276,7 +5532,15 @@ export class GameScene extends Phaser.Scene {
 
     const rerollBtn = createIndustrialButton(
       this, 896, 36, 186, 38, `   刷新 (-${this.rerollCost} 齿币)`, 'secondary',
-      () => this.rerollShop(false),
+      () => {
+        if (this.coopRole === 'guest') {
+          if (!canReroll) return;
+          sound.pickup();
+          coopNet.sendAction({ type: 'shop_refresh', reqId: this.nextGuestReqId() });
+          return;
+        }
+        this.rerollShop(false);
+      },
       { fontSize: 13, disabled: !canReroll, depth: 43 }
     );
     const rerollGearG = this.add.graphics().setDepth(44);
@@ -4372,6 +5636,11 @@ export class GameScene extends Phaser.Scene {
           afford ? 'primary' : 'ghost',
           () => {
             if (!afford) return;
+            if (this.coopRole === 'guest') {
+              sound.buy();
+              coopNet.sendAction({ type: 'shop_buy', reqId: this.nextGuestReqId(), slot: i });
+              return;
+            }
             this.gears -= offer.price;
             const res = this.weaponSys.addWeapon(offer.defId!, offer.tier!);
             if (res === 'merged') sound.merge();
@@ -4388,7 +5657,14 @@ export class GameScene extends Phaser.Scene {
         const lockBtn = createIndustrialButton(
           this, cx, y + cardH + 22, 114, 30, offer.locked ? '已锁定' : '锁定',
           offer.locked ? 'warning' : 'secondary',
-          () => { offer.locked = !offer.locked; this.renderShop(); },
+          () => {
+            if (this.coopRole === 'guest') {
+              coopNet.sendAction({ type: 'shop_lock', reqId: this.nextGuestReqId(), slot: i });
+              return;
+            }
+            offer.locked = !offer.locked;
+            this.renderShop();
+          },
           { fontSize: 12, selected: offer.locked, depth: 43 }
         );
 
@@ -4452,6 +5728,11 @@ export class GameScene extends Phaser.Scene {
           afford ? 'info' : 'ghost',
           () => {
             if (!afford) return;
+            if (this.coopRole === 'guest') {
+              sound.buy();
+              coopNet.sendAction({ type: 'shop_buy', reqId: this.nextGuestReqId(), slot: i });
+              return;
+            }
             this.gears -= offer.price;
             this.weaponSys.addModule(md.id);
             sound.buy();
@@ -4467,7 +5748,14 @@ export class GameScene extends Phaser.Scene {
         const lockBtn = createIndustrialButton(
           this, cx, y + cardH + 22, 114, 30, offer.locked ? '已锁定' : '锁定',
           offer.locked ? 'warning' : 'secondary',
-          () => { offer.locked = !offer.locked; this.renderShop(); },
+          () => {
+            if (this.coopRole === 'guest') {
+              coopNet.sendAction({ type: 'shop_lock', reqId: this.nextGuestReqId(), slot: i });
+              return;
+            }
+            offer.locked = !offer.locked;
+            this.renderShop();
+          },
           { fontSize: 12, selected: offer.locked, depth: 43 }
         );
 
@@ -4594,9 +5882,35 @@ export class GameScene extends Phaser.Scene {
       }
     }
 
-    // === 底部右下角：醒目「继续战斗 / 下一波」按钮 ===
-    const nextLabel = this.shopFromLevelUp ? '继续战斗 →' : '下一波 →';
-    const nextBtn = createIndustrialButton(this, 1126, 656, 260, 72, nextLabel, 'primary', () => {
+    // === 底部右下角：醒目「继续战斗 / 下一波 / 准备完成」按钮 ===
+    const totalCoop = this.coopRole === 'host' ? 1 + this.remotePlayers.length : 1;
+    const readyCoop = this.coopRole === 'host' ? 1 + this.remotePlayers.filter(rp => rp.shopReady).length : 1;
+    const allRemoteReady = this.coopRole !== 'host' || this.remotePlayers.every(rp => rp.shopReady);
+    const hostWaiting = this.coopRole === 'host' && this.remotePlayers.length > 0 && !allRemoteReady;
+    const nextLabel = this.coopRole === 'guest'
+      ? (this.guestShopReady ? '已准备 ✓' : '准备完成 →')
+      : this.coopRole === 'host' && this.remotePlayers.length > 0
+        ? hostWaiting
+          ? `等待队友 (${readyCoop}/${totalCoop})`
+          : (this.shopFromLevelUp ? `继续战斗 (${readyCoop}/${totalCoop})` : `下一波 (${readyCoop}/${totalCoop})`)
+        : (this.shopFromLevelUp ? '继续战斗 →' : '下一波 →');
+    const nextVariant = this.coopRole === 'guest' && this.guestShopReady
+      ? 'warning'
+      : hostWaiting
+        ? 'ghost'
+        : 'primary';
+    const nextBtn = createIndustrialButton(this, 1126, 656, 260, 72, nextLabel, nextVariant, () => {
+      if (this.coopRole === 'guest') {
+        const nextReady = !this.guestShopReady;
+        sound.pickup();
+        const sent = coopNet.sendAction({ type: 'shop_ready', reqId: this.nextGuestReqId(), ready: nextReady });
+        console.info('[COOP guest] click shop_ready:', { nextReady, sent, mode: this.mode, myId: coopNet.myId });
+        if (!sent && this.guestStatusText?.active) {
+          this.guestStatusText.setText('连接异常，准备状态未发送');
+        }
+        return;
+      }
+      if (hostWaiting) return;
       if (this.shopFromLevelUp) {
         this.shopFromLevelUp = false;
         this.clearModal();
@@ -4604,16 +5918,20 @@ export class GameScene extends Phaser.Scene {
       } else {
         this.startWave(this.wave + 1);
       }
-    }, { fontSize: 24, depth: 43 });
+    }, {
+      fontSize: this.coopRole === 'host' && this.remotePlayers.length > 0 ? 20 : 24,
+      disabled: hostWaiting,
+      depth: 43
+    });
     this.modalObjects.push(nextBtn.container);
   }
 
   private drawDownedPod(g: Phaser.GameObjects.Graphics, x: number, y: number, progress: number): void {
     const r = 68;
     const pulse = 0.45 + Math.sin(this.animT * 8) * 0.25;
-    g.fillStyle(UI_THEME.accentCyan, 0.14);
+    g.fillStyle(UI_THEME.accentYellow, 0.12);
     g.fillCircle(x, y, r);
-    g.lineStyle(3, UI_THEME.accentCyan, pulse + 0.25);
+    g.lineStyle(3, UI_THEME.accentYellow, pulse + 0.2);
     g.strokeCircle(x, y, r);
     if (progress > 0) {
       g.lineStyle(6, UI_THEME.accentGreen, 0.95);
@@ -4623,31 +5941,90 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  private getSeatSkinColors(seat: number): { body: number; boot: number; visor: number } {
+    switch (seat) {
+      case 2:
+        return { body: 0x0ea5e9, boot: 0x0284c7, visor: 0xe0f2fe }; // P2 苍蓝装甲
+      case 3:
+        return { body: 0x10b981, boot: 0x059669, visor: 0xd1fae5 }; // P3 翡翠装甲
+      case 4:
+        return { body: 0x8b5cf6, boot: 0x7c3aed, visor: 0xede9fe }; // P4 紫晶装甲
+      default:
+        return { body: 0xff4757, boot: 0xd93848, visor: 0xffcb47 }; // P1 红金装甲
+    }
+  }
+
   private drawCoopPlayerAvatar(
     g: Phaser.GameObjects.Graphics,
+    id: string,
+    seat: number,
+    characterId: string,
     x: number,
     y: number,
-    color: number,
-    hpRatio: number,
+    facing: 1 | -1,
+    walkPhase: number,
+    hurtFlash: number,
+    hp: number,
+    maxHp: number,
+    shield: number,
+    maxShield: number,
     downed: boolean,
     reviveProgress: number
   ): void {
+    let avatar = this.coopAvatarCache.get(id);
+    if (!avatar) {
+      avatar = new Player(x, y);
+      this.coopAvatarCache.set(id, avatar);
+    }
+    const skin = this.getSeatSkinColors(seat);
+    avatar.characterId = characterId;
+    avatar.bodyColor = skin.body;
+    avatar.bootColor = skin.boot;
+    avatar.visorColor = skin.visor;
+    const dist = Math.hypot(x - avatar.x, y - avatar.y);
+    const isLocalGuestSelf = this.coopRole === 'guest' && id === coopNet.myId;
+    if (!isLocalGuestSelf && this.coopRole === 'guest' && dist > 0.5 && dist <= 220) {
+      const t = Math.min(1, 1 - Math.exp(-14 * this.lastFrameDt));
+      avatar.x += (x - avatar.x) * t;
+      avatar.y += (y - avatar.y) * t;
+    } else {
+      avatar.x = x;
+      avatar.y = y;
+    }
+    const drawX = avatar.x;
+    const drawY = avatar.y;
+    avatar.facing = facing;
+    avatar.walkPhase = downed ? 0 : walkPhase;
+    avatar.hurtFlash = downed ? 0 : hurtFlash;
+    avatar.stats.hp = hp;
+    avatar.stats.maxHp = maxHp;
+    avatar.stats.shield = shield;
+    avatar.stats.maxShield = maxShield;
+
     if (downed) {
-      this.drawDownedPod(g, x, y, reviveProgress);
-      g.fillStyle(0x1e293b, 0.95);
-      g.lineStyle(2.5, UI_THEME.accentCyan, 1);
-      g.fillCircle(x, y, 16);
-      g.strokeCircle(x, y, 16);
+      avatar.draw(g, this.animT);
+      this.drawDownedPod(g, drawX, drawY, reviveProgress);
       return;
     }
-    g.fillStyle(color, 1);
-    g.lineStyle(2.5, 0xffffff, 0.9);
-    g.fillCircle(x, y, 17);
-    g.strokeCircle(x, y, 17);
-    g.fillStyle(0x09090b, 0.85);
-    g.fillRect(x - 18, y - 28, 36, 5);
-    g.fillStyle(UI_THEME.accentGreen, 1);
-    g.fillRect(x - 18, y - 28, 36 * clamp(hpRatio, 0, 1), 5);
+
+    avatar.draw(g, this.animT);
+
+    // 头顶独立血条与护盾条（不随角色旋转）
+    const bw = 42;
+    const bx = drawX - bw / 2;
+    const hpBy = drawY - 40;
+    const hpRatio = clamp(hp / Math.max(1, maxHp), 0, 1);
+    g.fillStyle(0x09090b, 0.86);
+    g.fillRect(bx, hpBy, bw, 5);
+    g.fillStyle(hpRatio > 0.35 ? UI_THEME.accentGreen : UI_THEME.accentRed, 1);
+    g.fillRect(bx, hpBy, bw * hpRatio, 5);
+    if (maxShield > 0) {
+      const shRatio = clamp(shield / maxShield, 0, 1);
+      g.fillStyle(0x09090b, 0.78);
+      g.fillRect(bx, hpBy + 6, bw, 3);
+      g.fillStyle(UI_THEME.accentCyan, 1);
+      g.fillRect(bx, hpBy + 6, bw * shRatio, 3);
+    }
   }
 
   private goGameOver(win: boolean): void {
@@ -4659,7 +6036,27 @@ export class GameScene extends Phaser.Scene {
         wave: this.wave,
         level: this.level,
         kills: this.killsTotal,
-        gears: this.gears
+        gears: this.gears,
+        playerStats: [
+          {
+            id: 'host',
+            name: '房主 (P1)',
+            level: this.level,
+            kills: this.killsTotal,
+            gears: this.gears,
+            downed: this.localDowned,
+            reviveCount: this.localReviveCount
+          },
+          ...this.remotePlayers.map(rp => ({
+            id: rp.id,
+            name: rp.name,
+            level: rp.level,
+            kills: rp.kills,
+            gears: rp.gears,
+            downed: rp.downed,
+            reviveCount: rp.reviveCount
+          }))
+        ]
       });
     }
     const data: GameOverData = {
@@ -4674,6 +6071,103 @@ export class GameScene extends Phaser.Scene {
       isNewRecord: this.runBestRecord
     };
     this.scene.start('GameOverScene', data);
+  }
+
+  private drawBomberFuseWarning(g: Phaser.GameObjects.Graphics, x: number, y: number, p: number): void {
+    const rad = PHASE1_CONFIG.bomber.blastRadius;
+    g.fillStyle(UI_THEME.accentRed, 0.08 + p * 0.2);
+    g.fillCircle(x, y, rad * p);
+    g.lineStyle(2.8, UI_THEME.accentRed, 0.85);
+    g.strokeCircle(x, y, rad);
+    g.lineStyle(1.6, 0xfef08a, 0.72);
+    g.strokeCircle(x, y, rad * p);
+  }
+
+  private drawBossPylon(
+    g: Phaser.GameObjects.Graphics,
+    x: number,
+    y: number,
+    r: number,
+    hp: number,
+    maxHp: number,
+    ox: number,
+    oy: number,
+    flashing: boolean,
+    drawLink: boolean
+  ): void {
+    if (drawLink) {
+      g.lineStyle(3, UI_THEME.accentYellow, 0.45 + Math.sin(this.animT * 10) * 0.2);
+      g.lineBetween(x, y, ox, oy);
+    }
+    g.fillStyle(flashing ? 0xffffff : 0x1e293b, 1);
+    g.lineStyle(2.5, flashing ? 0xffffff : UI_THEME.accentYellow, 1);
+    g.fillCircle(x, y, r);
+    g.strokeCircle(x, y, r);
+    g.fillStyle(UI_THEME.accentYellow, 0.9);
+    g.fillCircle(x, y, 7);
+    const pw = 42;
+    g.fillStyle(0x09090b, 0.85);
+    g.fillRect(x - pw / 2, y - r - 12, pw, 5);
+    g.fillStyle(UI_THEME.accentYellow, 1);
+    g.fillRect(x - pw / 2, y - r - 12, pw * clamp(hp / Math.max(1, maxHp), 0, 1), 5);
+  }
+
+  private drawBossMissileWarning(g: Phaser.GameObjects.Graphics, x: number, y: number, r: number, p: number): void {
+    g.fillStyle(UI_THEME.accentRed, 0.08 + p * 0.16);
+    g.fillCircle(x, y, r * p);
+    g.lineStyle(2.5, UI_THEME.accentRed, 0.78);
+    g.strokeCircle(x, y, r);
+    g.lineStyle(1.5, 0xfef08a, 0.55);
+    g.strokeCircle(x, y, r * p);
+  }
+
+  private drawBossLaser(
+    g: Phaser.GameObjects.Graphics,
+    x: number,
+    y: number,
+    angle: number,
+    length: number,
+    width: number,
+    count: number,
+    firing: boolean
+  ): void {
+    for (let i = 0; i < count; i++) {
+      const a = angle + (Math.PI * 2 / count) * i;
+      const ex = x + Math.cos(a) * length;
+      const ey = y + Math.sin(a) * length;
+      if (!firing) {
+        const pulse = 0.4 + Math.sin(this.animT * 28) * 0.35;
+        g.lineStyle(3, 0xff2e4c, pulse);
+        g.lineBetween(x, y, ex, ey);
+      } else {
+        g.lineStyle(width, 0xff1e42, 0.85);
+        g.lineBetween(x, y, ex, ey);
+        g.lineStyle(Math.max(4, width * 0.38), 0xfef08a, 0.95);
+        g.lineBetween(x, y, ex, ey);
+      }
+    }
+  }
+
+  private drawBossEmpRing(g: Phaser.GameObjects.Graphics, x: number, y: number, r: number, maxR: number): void {
+    const alpha = clamp(1 - r / Math.max(1, maxR), 0.25, 0.95);
+    g.lineStyle(12, UI_THEME.accentCyan, alpha * 0.42);
+    g.strokeCircle(x, y, r);
+    g.lineStyle(4, 0xe0f2fe, alpha);
+    g.strokeCircle(x, y, r);
+  }
+
+  private drawEnemyBullet(
+    g: Phaser.GameObjects.Graphics,
+    x: number,
+    y: number,
+    r: number,
+    color: number | undefined,
+    isSub: boolean
+  ): void {
+    g.fillStyle(color ?? UI_THEME.accentRed, 1);
+    g.lineStyle(isSub ? 1.5 : 2, 0xffffff, 1);
+    g.fillCircle(x, y, r);
+    g.strokeCircle(x, y, r);
   }
 
   private renderFrame(): void {
@@ -4697,93 +6191,211 @@ export class GameScene extends Phaser.Scene {
     const vRight = viewX + GAME_WIDTH;
     const vTop = viewY;
     const vBottom = viewY + GAME_HEIGHT;
-    for (const b of this.beacons) b.draw(g, this.animT);
-    for (const p of this.pickups) {
-      if (p.x < vLeft - 40 || p.x > vRight + 40 || p.y < vTop - 40 || p.y > vBottom + 40) continue;
-      p.draw(g, this.animT);
-    }
-    for (const e of this.enemies) {
-      if (e.type !== 'boss' && !(e.type === 'bomber' && e.fuseState === 'arming')) {
-        const margin = e.type === 'shielder' ? PHASE1_CONFIG.shielder.auraRadius + 24 : 80;
-        if (e.x < vLeft - margin || e.x > vRight + margin || e.y < vTop - margin || e.y > vBottom + margin) continue;
-      }
-      e.draw(g, this.animT);
-    }
-    // Guest 客户端：绘制房主同步来的联机快照
-    if (this.coopRole === 'guest' && this.guestState) {
+    // Guest 客户端：仅绘制房主同步来的权威快照，并复用房主同一套核心绘制方法保证美术一致
+    if (this.coopRole === 'guest') {
       const gs = this.guestState;
-      for (const py of gs.pylons) {
-        g.lineStyle(3, UI_THEME.accentYellow, 0.45);
-        g.lineBetween(py.x, py.y, py.ox, py.oy);
-        g.fillStyle(0x1e293b, 1);
-        g.lineStyle(2.5, UI_THEME.accentYellow, 1);
-        g.fillCircle(py.x, py.y, py.r);
-        g.strokeCircle(py.x, py.y, py.r);
-      }
-      for (const m of gs.missiles) {
-        g.fillStyle(UI_THEME.accentRed, 0.1 + m.p * 0.16);
-        g.fillCircle(m.x, m.y, m.r * m.p);
-        g.lineStyle(2.5, UI_THEME.accentRed, 0.8);
-        g.strokeCircle(m.x, m.y, m.r);
-      }
-      for (const l of gs.lasers) {
-        for (let i = 0; i < l.cnt; i++) {
-          const a = l.a + (Math.PI * 2 / l.cnt) * i;
-          g.lineStyle(l.fire ? l.w : 3, l.fire ? 0xff1e42 : 0xff2e4c, l.fire ? 0.85 : 0.65);
-          g.lineBetween(l.x, l.y, l.x + Math.cos(a) * l.len, l.y + Math.sin(a) * l.len);
+      if (gs) {
+        if (gs.beacons) {
+          for (const b of gs.beacons) {
+            this.guestBeaconDraw.x = b.x;
+            this.guestBeaconDraw.y = b.y;
+            this.guestBeaconDraw.flash = b.fl ? 0.1 : 0;
+            this.guestBeaconDraw.draw(g, this.animT);
+          }
+        }
+        if (gs.pickups) {
+          for (const pk of gs.pickups) {
+            const pObj = pk.k === 'heal' ? this.guestPickupHeal : this.guestPickupGear;
+            pObj.x = pk.x;
+            pObj.y = pk.y;
+            pObj.draw(g, this.animT);
+          }
+        }
+        for (const py of gs.pylons) {
+          this.drawBossPylon(g, py.x, py.y, py.r, py.hp, py.maxHp, py.ox, py.oy, Boolean(py.fl), true);
+        }
+        for (const m of gs.missiles) {
+          this.drawBossMissileWarning(g, m.x, m.y, m.r, m.p);
+        }
+        for (const l of gs.lasers) {
+          this.drawBossLaser(g, l.x, l.y, l.a, l.len, l.w, l.cnt, l.fire);
+        }
+        for (const emp of gs.emps) {
+          this.drawBossEmpRing(g, emp.x, emp.y, emp.r, emp.maxR);
+        }
+        const exDt = this.guestStateRecvTime > 0
+          ? Math.min(0.12, Math.max(0, (performance.now() - this.guestStateRecvTime) / 1000))
+          : 0;
+        for (const e of gs.enemies) {
+          const isBoss = e.t === 'boss';
+          const cacheKey = isBoss ? `boss:${e.bt ?? 'mid'}` : e.t;
+          let eObj = this.guestEnemyCache.get(cacheKey);
+          if (!eObj) {
+            eObj = new Enemy(e.t, e.x, e.y, this.wave, 1, isBoss ? { bossTier: e.bt ?? 'mid' } : undefined);
+            this.guestEnemyCache.set(cacheKey, eObj);
+          }
+          eObj.x = e.x;
+          eObj.y = e.y;
+          eObj.hp = e.hp;
+          eObj.maxHp = Math.max(1, e.maxHp);
+          eObj.spawnWarn = Math.max(0, (e.sw ?? 0) - exDt);
+          eObj.auraShielded = Boolean(e.as);
+          eObj.flash = e.fl ?? 0;
+          eObj.squash = e.sq ?? 0;
+          if (isBoss) {
+            eObj.phase = e.phase ?? 1;
+            eObj.shielded = Boolean(e.sh);
+            eObj.paralyzeTimer = e.pz ? 1 : 0;
+          }
+          eObj.draw(g, this.animT);
+          // 同步自爆电容怪引信预警圈
+          if (e.t === 'bomber' && e.fm !== undefined && e.fm > 0) {
+            this.drawBomberFuseWarning(g, e.x, e.y, e.fm);
+          }
+          // 同步敌人/Boss 血条
+          if (eObj.spawnWarn <= 0 && e.maxHp > 0 && (isBoss || e.hp < e.maxHp)) {
+            const bw = isBoss ? Math.max(76, e.r * 1.9) : Math.max(26, e.r * 1.4);
+            const bh = isBoss ? 8 : 4;
+            const bx = e.x - bw / 2;
+            const by = e.y - e.r - (isBoss ? 18 : 10);
+            const ratio = clamp(e.hp / e.maxHp, 0, 1);
+            g.fillStyle(0x09090b, 0.85);
+            g.fillRect(bx, by, bw, bh);
+            g.fillStyle(isBoss ? UI_THEME.accentRed : UI_THEME.accentOrange, 1);
+            g.fillRect(bx, by, bw * ratio, bh);
+          }
+        }
+        if (gs.rings) {
+          for (const ring of gs.rings) {
+            g.lineStyle(ring.lw, ring.c, ring.a);
+            g.strokeCircle(ring.x, ring.y, ring.r);
+          }
+        }
+        this.guestWeaponDrawSys.beams = gs.beams
+          ? gs.beams.map(b => ({
+              x1: b.x1,
+              y1: b.y1,
+              x2: b.x2,
+              y2: b.y2,
+              width: b.w,
+              color: b.c,
+              life: b.a,
+              maxLife: 1
+            }))
+          : [];
+        this.guestWeaponDrawSys.slashes = gs.slashes
+          ? gs.slashes.map(s => ({
+              x: s.x,
+              y: s.y,
+              angle: s.ang,
+              range: s.rng,
+              color: s.c,
+              life: s.a,
+              maxLife: 1
+            }))
+          : [];
+        this.guestWeaponDrawSys.lightnings = gs.bolts
+          ? gs.bolts.map(l => ({
+              x1: l.x1,
+              y1: l.y1,
+              x2: l.x2,
+              y2: l.y2,
+              life: l.a * 0.16
+            }))
+          : [];
+        this.guestWeaponDrawSys.bullets = gs.pBullets
+          ? gs.pBullets.map(pb => ({
+              defId: (pb.k ?? 'repulsor') as WeaponId,
+              x: pb.x + (pb.vx ?? 0) * exDt,
+              y: pb.y + (pb.vy ?? 0) * exDt,
+              vx: pb.vx ?? 0,
+              vy: pb.vy ?? 0,
+              dmg: 0,
+              isCrit: false,
+              color: pb.c ?? UI_THEME.accentCyan,
+              hexColor: '#38bdf8',
+              r: pb.r,
+              life: 1,
+              homing: false,
+              splash: 0,
+              pierce: 0,
+              hitSet: new Set<object>(),
+              isCluster: pb.cl,
+              isOverloaded: pb.ov
+            }))
+          : [];
+        this.guestWeaponDrawSys.drawBulletsAndFx(g);
+        for (const eb of gs.eBullets) {
+          const bx = eb.x + (eb.vx ?? 0) * exDt;
+          const by = eb.y + (eb.vy ?? 0) * exDt;
+          this.drawEnemyBullet(g, bx, by, eb.r, eb.c, Boolean(eb.sub));
+        }
+        for (const p of gs.players) {
+          const isSelf = p.id === coopNet.myId;
+          const px = isSelf ? this.player.x : p.x;
+          const py = isSelf ? this.player.y : p.y;
+          this.drawCoopPlayerAvatar(
+            g, p.id, p.seat ?? 1, p.characterId ?? 'tech_genius',
+            px, py, p.facing ?? 1, p.walkPhase ?? 0, p.hurtFlash ?? 0,
+            p.hp, p.maxHp, p.shield, p.maxShield, p.downed, p.reviveProgress
+          );
+          if (p.weapons && p.weapons.length > 0 && !p.downed) {
+            const ox = isSelf ? (this.player.x - p.x) : 0;
+            const oy = isSelf ? (this.player.y - p.y) : 0;
+            this.guestWeaponDrawSys.equipped = p.weapons.map(w => ({
+              defId: w.defId as WeaponId,
+              tier: w.tier as WeaponTier,
+              x: w.x + ox,
+              y: w.y + oy,
+              angle: w.angle,
+              kick: w.kick,
+              cd: 0
+            }));
+            this.guestWeaponDrawSys.drawWeapons(g);
+          }
         }
       }
-      for (const emp of gs.emps) {
-        g.lineStyle(8, UI_THEME.accentCyan, clamp(1 - emp.r / emp.maxR, 0.25, 0.9));
-        g.strokeCircle(emp.x, emp.y, emp.r);
-      }
-      for (const e of gs.enemies) {
-        const col = e.t === 'boss'
-          ? (e.phase === 2 ? 0xff1e42 : 0xf97316)
-          : e.t === 'tank'
-            ? 0x94a3b8
-            : e.t === 'shooter'
-              ? 0xc4b5fd
-              : e.t === 'dasher'
-                ? 0xffd1d6
-                : e.t === 'bomber'
-                  ? 0xfdba74
-                  : e.t === 'shielder'
-                    ? 0x67e8f9
-                    : 0xcbd5e1;
-        g.fillStyle(col, 1);
-        g.lineStyle(2.5, 0x334155, 1);
-        g.fillCircle(e.x, e.y, e.r);
-        g.strokeCircle(e.x, e.y, e.r);
-      }
-      for (const eb of gs.eBullets) {
-        g.fillStyle(eb.c ?? UI_THEME.accentRed, 1);
-        g.fillCircle(eb.x, eb.y, eb.r);
-      }
-      for (const p of gs.players) {
-        this.drawCoopPlayerAvatar(g, p.x, p.y, p.color, p.hp / Math.max(1, p.maxHp), p.downed, p.reviveProgress);
-      }
     } else {
+      for (const b of this.beacons) b.draw(g, this.animT);
+      for (const p of this.pickups) {
+        if (p.x < vLeft - 40 || p.x > vRight + 40 || p.y < vTop - 40 || p.y > vBottom + 40) continue;
+        p.draw(g, this.animT);
+      }
+      for (const e of this.enemies) {
+        if (e.type !== 'boss' && !(e.type === 'bomber' && e.fuseState === 'arming')) {
+          const margin = e.type === 'shielder' ? PHASE1_CONFIG.shielder.auraRadius + 24 : 80;
+          if (e.x < vLeft - margin || e.x > vRight + margin || e.y < vTop - margin || e.y > vBottom + margin) continue;
+        }
+        e.draw(g, this.animT);
+      }
       this.player.draw(g, this.animT);
       if (this.coopRole === 'host') {
         if (this.localDowned) {
           this.drawDownedPod(g, this.player.x, this.player.y, this.localReviveProgress);
         }
         for (const rp of this.remotePlayers) {
-          this.drawCoopPlayerAvatar(g, rp.x, rp.y, rp.color, rp.hp / Math.max(1, rp.maxHp), rp.downed, rp.reviveProgress);
+          this.drawCoopPlayerAvatar(
+            g, rp.id, rp.seat, rp.characterId,
+            rp.x, rp.y, rp.facing, rp.walkPhase, rp.hurtFlash,
+            rp.hp, rp.maxHp, rp.shield, rp.maxShield, rp.downed, rp.reviveProgress
+          );
+          if (!rp.downed) {
+            rp.weaponSys.drawWeapons(g);
+          }
+          rp.weaponSys.drawBulletsAndFx(g);
         }
       }
-    }
-    // Phase 1: 无人机目标锁定连线（低透明，不抢主视线，清晰表达攻击目标）
-    for (const w of this.weaponSys.equipped) {
-      if (w.defId === 'drone' && w.droneHasTarget && w.droneTargetX !== undefined && w.droneTargetY !== undefined) {
-        const overdrive = (w.overdriveTimer ?? 0) > 0;
-        g.lineStyle(overdrive ? 2 : 1.2, overdrive ? 0xfbbf24 : 0x38bdf8, overdrive ? 0.52 : 0.28);
-        g.lineBetween(w.x, w.y, w.droneTargetX, w.droneTargetY);
+      // Phase 1: 无人机目标锁定连线（低透明，不抢主视线，清晰表达攻击目标）
+      for (const w of this.weaponSys.equipped) {
+        if (w.defId === 'drone' && w.droneHasTarget && w.droneTargetX !== undefined && w.droneTargetY !== undefined) {
+          const overdrive = (w.overdriveTimer ?? 0) > 0;
+          g.lineStyle(overdrive ? 2 : 1.2, overdrive ? 0xfbbf24 : 0x38bdf8, overdrive ? 0.52 : 0.28);
+          g.lineBetween(w.x, w.y, w.droneTargetX, w.droneTargetY);
+        }
       }
+      this.weaponSys.drawWeapons(g);
+      this.weaponSys.drawBulletsAndFx(g);
     }
-    this.weaponSys.drawWeapons(g);
-    this.weaponSys.drawBulletsAndFx(g);
 
     // 极克制的击杀扩散细环
     for (const ring of this.killRings) {
@@ -4798,80 +6410,33 @@ export class GameScene extends Phaser.Scene {
     for (const e of this.enemies) {
       if (e.type === 'bomber' && e.fuseState === 'arming') {
         const p = clamp(1 - e.fuseTimer / Math.max(0.05, e.fuseMax), 0, 1);
-        const rad = PHASE1_CONFIG.bomber.blastRadius;
-        g.fillStyle(UI_THEME.accentRed, 0.08 + p * 0.2);
-        g.fillCircle(e.x, e.y, rad * p);
-        g.lineStyle(2.8, UI_THEME.accentRed, 0.85);
-        g.strokeCircle(e.x, e.y, rad);
-        g.lineStyle(1.6, 0xfef08a, 0.72);
-        g.strokeCircle(e.x, e.y, rad * p);
+        this.drawBomberFuseWarning(g, e.x, e.y, p);
       }
     }
 
     // Boss 供能信标 + 能量连线
     for (const py of this.bossPylons) {
-      if (py.owner.hp > 0) {
-        g.lineStyle(3, UI_THEME.accentYellow, 0.45 + Math.sin(this.animT * 10) * 0.2);
-        g.lineBetween(py.x, py.y, py.owner.x, py.owner.y);
-      }
-      g.fillStyle(py.flash > 0 ? 0xffffff : 0x1e293b, 1);
-      g.lineStyle(2.5, py.flash > 0 ? 0xffffff : UI_THEME.accentYellow, 1);
-      g.fillCircle(py.x, py.y, py.r);
-      g.strokeCircle(py.x, py.y, py.r);
-      g.fillStyle(UI_THEME.accentYellow, 0.9);
-      g.fillCircle(py.x, py.y, 7);
-      const pw = 42;
-      g.fillStyle(0x09090b, 0.85);
-      g.fillRect(py.x - pw / 2, py.y - py.r - 12, pw, 5);
-      g.fillStyle(UI_THEME.accentYellow, 1);
-      g.fillRect(py.x - pw / 2, py.y - py.r - 12, pw * clamp(py.hp / py.maxHp, 0, 1), 5);
+      this.drawBossPylon(g, py.x, py.y, py.r, py.hp, py.maxHp, py.owner.x, py.owner.y, py.flash > 0, py.owner.hp > 0);
     }
 
     // Boss 二阶段大范围红圈导弹（固定外圈 + 由内向外填满倒计时）
     for (const m of this.bossMissiles) {
       const p = clamp(1 - m.timer / m.maxTimer, 0, 1);
-      g.fillStyle(UI_THEME.accentRed, 0.08 + p * 0.16);
-      g.fillCircle(m.x, m.y, m.r * p);
-      g.lineStyle(2.5, UI_THEME.accentRed, 0.78);
-      g.strokeCircle(m.x, m.y, m.r);
-      g.lineStyle(1.5, 0xfef08a, 0.55);
-      g.strokeCircle(m.x, m.y, m.r * p);
+      this.drawBossMissileWarning(g, m.x, m.y, m.r, p);
     }
 
     // Boss 镭射光束（单条狙击 / 二阶段十字旋转镭射）
     for (const l of this.bossLasers) {
-      const firing = l.warnTimer <= 0;
-      for (let i = 0; i < l.count; i++) {
-        const a = l.angle + (Math.PI * 2 / l.count) * i;
-        const ex = l.x + Math.cos(a) * l.length;
-        const ey = l.y + Math.sin(a) * l.length;
-        if (!firing) {
-          const pulse = 0.4 + Math.sin(this.animT * 28) * 0.35;
-          g.lineStyle(3, 0xff2e4c, pulse);
-          g.lineBetween(l.x, l.y, ex, ey);
-        } else {
-          g.lineStyle(l.width, 0xff1e42, 0.85);
-          g.lineBetween(l.x, l.y, ex, ey);
-          g.lineStyle(Math.max(4, l.width * 0.38), 0xfef08a, 0.95);
-          g.lineBetween(l.x, l.y, ex, ey);
-        }
-      }
+      this.drawBossLaser(g, l.x, l.y, l.angle, l.length, l.width, l.count, l.warnTimer <= 0);
     }
 
     // Boss 二阶段 EMP 电磁震荡环
     for (const emp of this.bossEmpRings) {
-      const alpha = clamp(1 - emp.r / emp.maxR, 0.25, 0.95);
-      g.lineStyle(12, UI_THEME.accentCyan, alpha * 0.42);
-      g.strokeCircle(emp.x, emp.y, emp.r);
-      g.lineStyle(4, 0xe0f2fe, alpha);
-      g.strokeCircle(emp.x, emp.y, emp.r);
+      this.drawBossEmpRing(g, emp.x, emp.y, emp.r, emp.maxR);
     }
 
     for (const eb of this.enemyBullets) {
-      g.fillStyle(eb.color ?? UI_THEME.accentRed, 1);
-      g.lineStyle(eb.isSub ? 1.5 : 2, 0xffffff, 1);
-      g.fillCircle(eb.x, eb.y, eb.r);
-      g.strokeCircle(eb.x, eb.y, eb.r);
+      this.drawEnemyBullet(g, eb.x, eb.y, eb.r, eb.color, Boolean(eb.isSub));
     }
 
     // 飘字跟随世界坐标偏移到屏幕

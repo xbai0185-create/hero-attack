@@ -17,6 +17,12 @@ export class Player {
   public walkPhase = 0;
   public shieldRegenDelay = 0;
   public lifestealCd = 0;
+  public characterId = 'tech_genius';
+  public facing: 1 | -1 = 1;
+  /** 可选装甲主色覆盖（单人/房主默认红金；联机队友按槽位区分主题色） */
+  public bodyColor?: number;
+  public bootColor?: number;
+  public visorColor?: number;
 
   constructor(x?: number, y?: number) {
     this.x = x ?? 0;
@@ -92,6 +98,7 @@ export class Player {
 
     if (len > 0.08) this.walkPhase += dt * 13;
     else this.walkPhase = 0;
+    if (Math.abs(nx) > 0.05) this.facing = nx < 0 ? -1 : 1;
   }
 
   public draw(g: Phaser.GameObjects.Graphics, animT: number): void {
@@ -102,6 +109,7 @@ export class Player {
     const ry = this.r * (1 - sq * 0.35);
     const cx = this.x;
     const cy = this.y - bounce;
+    const faceOff = this.facing * 2;
 
     // 能量护盾光圈
     if (this.stats.shield > 0) {
@@ -116,42 +124,42 @@ export class Player {
     g.fillStyle(0x2a3347, 0.14);
     g.fillEllipse(this.x, this.y + this.r + 6, this.r * 1.75, 13);
 
-    // 小红靴子
-    g.fillStyle(0xd93848, 1);
+    // 战靴
+    g.fillStyle(this.bootColor ?? 0xd93848, 1);
     g.fillEllipse(cx - 8, cy + ry - 2 + fOff * 0.4, 14, 10);
     g.fillEllipse(cx + 8, cy + ry - 2 - fOff * 0.4, 14, 10);
 
-    // 红色圆润装甲身体
+    // 圆润装甲身体
     const flash = this.hurtFlash > 0;
-    g.fillStyle(flash ? 0xffffff : 0xff4757, 1);
+    g.fillStyle(flash ? 0xffffff : (this.bodyColor ?? 0xff4757), 1);
     g.lineStyle(3, 0x2a3347, 1);
     g.fillRoundedRect(cx - rx, cy - ry, rx * 2, ry * 2.02, rx * 0.88);
     g.strokeRoundedRect(cx - rx, cy - ry, rx * 2, ry * 2.02, rx * 0.88);
 
     if (flash) return;
 
-    // 金色面甲
-    g.fillStyle(0xffcb47, 1);
-    g.lineStyle(2, 0xd99816, 1);
-    g.fillRoundedRect(cx - rx * 0.68, cy - ry * 0.58, rx * 1.36, ry * 0.96, 11);
-    g.strokeRoundedRect(cx - rx * 0.68, cy - ry * 0.58, rx * 1.36, ry * 0.96, 11);
+    // 面甲
+    g.fillStyle(this.visorColor ?? 0xffcb47, 1);
+    g.lineStyle(2, 0x334155, 0.85);
+    g.fillRoundedRect(cx - rx * 0.68 + faceOff * 0.4, cy - ry * 0.58, rx * 1.36, ry * 0.96, 11);
+    g.strokeRoundedRect(cx - rx * 0.68 + faceOff * 0.4, cy - ry * 0.58, rx * 1.36, ry * 0.96, 11);
 
-    // 深色护目镜与发光蓝眼
+    // 深色护目镜与发光眼
     g.fillStyle(0x1e293b, 1);
-    g.fillRoundedRect(cx - rx * 0.55, cy - ry * 0.25, rx * 1.1, ry * 0.42, 7);
+    g.fillRoundedRect(cx - rx * 0.55 + faceOff * 0.6, cy - ry * 0.25, rx * 1.1, ry * 0.42, 7);
     const eyeH = this.invuln > 0.25 ? 4 : 6.5;
     g.fillStyle(0x67e8f9, 1);
-    g.fillEllipse(cx - 7, cy - ry * 0.04, 9, eyeH);
-    g.fillEllipse(cx + 7, cy - ry * 0.04, 9, eyeH);
+    g.fillEllipse(cx - 7 + faceOff, cy - ry * 0.04, 9, eyeH);
+    g.fillEllipse(cx + 7 + faceOff, cy - ry * 0.04, 9, eyeH);
     g.fillStyle(0xffffff, 1);
-    g.fillCircle(cx - 8.5, cy - ry * 0.09, 1.5);
-    g.fillCircle(cx + 5.5, cy - ry * 0.09, 1.5);
+    g.fillCircle(cx - 8.5 + faceOff, cy - ry * 0.09, 1.5);
+    g.fillCircle(cx + 5.5 + faceOff, cy - ry * 0.09, 1.5);
 
     // 胸口方舟反应堆
     g.fillStyle(0x0ea5e9, 1);
-    g.fillCircle(cx, cy + ry * 0.56, 6.5);
+    g.fillCircle(cx + faceOff * 0.3, cy + ry * 0.56, 6.5);
     g.fillStyle(0xe0f7ff, 1);
-    g.fillCircle(cx, cy + ry * 0.56, 3.6);
+    g.fillCircle(cx + faceOff * 0.3, cy + ry * 0.56, 3.6);
 
     // 头盔高光
     g.fillStyle(0xffffff, 0.42);
