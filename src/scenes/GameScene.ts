@@ -418,28 +418,30 @@ export class GameScene extends Phaser.Scene {
       let idx = 0;
       for (const p of coopNet.players) {
         if (p.isHost) continue;
+        const remoteHeroId = p.characterId ?? 'tech_genius';
+        const rHero = getHeroDef(remoteHeroId);
         const rws = new WeaponSystem();
-        rws.reset();
+        rws.reset(rHero.startWeapon);
         this.remotePlayers.push({
           id: p.id,
           name: p.name,
           seat: p.seat ?? (idx + 2),
-          characterId: p.characterId ?? 'tech_genius',
+          characterId: remoteHeroId,
           x: (idx + 1) * 58,
           y: 0,
           facing: 1,
           walkPhase: 0,
           hurtFlash: 0,
-          hp: INITIAL_PLAYER_STATS.maxHp,
-          maxHp: INITIAL_PLAYER_STATS.maxHp,
-          shield: INITIAL_PLAYER_STATS.maxShield,
-          maxShield: INITIAL_PLAYER_STATS.maxShield,
+          hp: rHero.stats.maxHp,
+          maxHp: rHero.stats.maxHp,
+          shield: rHero.stats.maxShield,
+          maxShield: rHero.stats.maxShield,
           xp: 0,
           nextXp: 20,
           level: 1,
           gears: 12,
           kills: 0,
-          stats: { ...INITIAL_PLAYER_STATS },
+          stats: { ...rHero.stats },
           weaponSys: rws,
           pendingLevelUps: 0,
           levelUpPicks: [],
@@ -549,6 +551,9 @@ export class GameScene extends Phaser.Scene {
           this.killsTotal = msg.kills;
           const me = msg.players.find(p => p.id === coopNet.myId);
           if (me) {
+            if (me.characterId) {
+              this.player.characterId = me.characterId;
+            }
             this.gears = me.gears ?? msg.gears;
             this.xp = me.xp ?? msg.xp;
             this.nextXp = me.nextXp ?? msg.nextXp;
@@ -3158,7 +3163,7 @@ export class GameScene extends Phaser.Scene {
     let moduleCount = rp.shopOffers.filter(o => o?.locked && !o.bought && o.kind === 'module').length;
     for (let i = 0; i < 4; i++) {
       if (rp.shopOffers[i]?.locked && !rp.shopOffers[i]?.bought) continue;
-      const offer = this.rollShopOfferFor(rp.stats.luck, rp.weaponSys.equipped, moduleCount < 1);
+      const offer = this.rollShopOfferFor(rp.stats.luck, rp.weaponSys.equipped, moduleCount < 1, rp.characterId);
       if (offer.kind === 'module') moduleCount += 1;
       rp.shopOffers[i] = offer;
     }
@@ -3226,6 +3231,7 @@ export class GameScene extends Phaser.Scene {
       msg.type !== 'shop_ready' &&
       msg.type !== 'shop_merge' &&
       msg.type !== 'shop_sell' &&
+      msg.type !== 'module_buy' &&
       msg.type !== 'module_equip' &&
       msg.type !== 'module_unequip' &&
       msg.type !== 'module_salvage'
@@ -3307,6 +3313,16 @@ export class GameScene extends Phaser.Scene {
         }
         this.broadcastCoopSnapshot();
       }
+      return;
+    }
+
+    if (msg.type === 'module_buy') {
+      if (!(msg.moduleId in MODULE_DEFS)) return;
+      const price = getModuleShopPrice(msg.moduleId, this.wave);
+      if (rp.gears < price) return;
+      rp.gears -= price;
+      rp.weaponSys.addModule(msg.moduleId);
+      this.broadcastCoopSnapshot();
       return;
     }
 
@@ -7381,23 +7397,24 @@ export class GameScene extends Phaser.Scene {
 
     this.weaponActionObjects.push(dismiss, g, title, modBtn.container, mergeBtn.container, sellBtn.container, cancelBtn.container, synTitle);
 
+    const tagStep = def.tags.length >= 3 ? 34 : 46;
     def.tags.forEach((tag, idx) => {
       const cnt = tagCounts[tag];
       const info = TAG_INFO[tag];
       const active = cnt >= 2;
-      const ty = py + 52 + idx * 46;
+      const ty = py + 50 + idx * tagStep;
       const tHead = this.add.text(sx + 16, ty, `[${tag}] ${cnt}件 · ${active ? '✓' : `差${2 - cnt}`}`, {
-        fontFamily: UI_THEME.font, fontSize: '14px', fontStyle: 'bold', color: active ? info.color : UI_THEME.textMuted
+        fontFamily: UI_THEME.font, fontSize: def.tags.length >= 3 ? '13px' : '14px', fontStyle: 'bold', color: active ? info.color : UI_THEME.textMuted
       }).setDepth(55);
-      const tDesc = this.add.text(sx + 16, ty + 21, active ? `已激活：${info.bonus}+` : `再装备 ${2 - cnt} 件激活${info.bonus}`, {
-        fontFamily: UI_THEME.font, fontSize: '12px', color: active ? UI_THEME.accentGreenHex : UI_THEME.textMuted
+      const tDesc = this.add.text(sx + 16, ty + (def.tags.length >= 3 ? 17 : 21), active ? `已激活：${info.bonus}+` : `再装备 ${2 - cnt} 件激活${info.bonus}`, {
+        fontFamily: UI_THEME.font, fontSize: def.tags.length >= 3 ? '11px' : '12px', color: active ? UI_THEME.accentGreenHex : UI_THEME.textMuted
       }).setDepth(55);
       this.weaponActionObjects.push(tHead, tDesc);
     });
 
     const mods = w.modules ?? [];
     const modSyns = getActiveSynergiesForWeapon(mods);
-    const my = py + 150;
+    const my = Math.max(py + 150, py + 50 + def.tags.length * tagStep + 6);
     const modLine = this.add.text(
       sx + 16, my,
       mods.length > 0 ? mods.map(id => `● ${MODULE_DEFS[id].name}`).join('\n') : '未装配模块（点击左侧装配）',
@@ -8163,6 +8180,20 @@ export class GameScene extends Phaser.Scene {
           afford ? 'info' : 'ghost',
           () => {
             if (!afford) return;
+            if (this.coopRole === 'guest') {
+              const sent = coopNet.sendAction({ type: 'module_buy', reqId: this.nextGuestReqId(), moduleId: md.id });
+              if (!sent) {
+                this.spawnText(GAME_WIDTH / 2, 92, '连接异常，模块购买未发送', UI_THEME.accentRedHex, 15, true);
+                return;
+              }
+              sound.buy();
+              this.spawnText(GAME_WIDTH / 2, 92, `已收入模块库：${md.name}`, md.hexColor, 15, true);
+              offer.bought = true;
+              offer.locked = false;
+              if (this.moduleOffers.every(x => !x || x.bought)) this.rerollModuleShop(true);
+              else this.renderShop();
+              return;
+            }
             this.gears -= offer.price;
             this.weaponSys.addModule(md.id);
             sound.buy();
@@ -8283,24 +8314,29 @@ export class GameScene extends Phaser.Scene {
 
     const tagCounts = this.weaponSys.getTagCounts();
     const tagList = Object.keys(TAG_INFO) as Array<keyof typeof TAG_INFO>;
+    const cols = 4;
+    const cardW = 210;
+    const cardH = 74;
+    const colStep = 221;
+    const rowStep = 86;
     tagList.forEach((tag, idx) => {
       const cnt = tagCounts[tag];
       const info = TAG_INFO[tag];
       const active = cnt >= 2;
-      const col = idx % 3;
-      const row = Math.floor(idx / 3);
-      const tx = 358 + col * 296;
-      const ty = 498 + row * 84;
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const tx = 358 + col * colStep;
+      const ty = 496 + row * rowStep;
       const tPanel = this.add.graphics().setDepth(41);
-      drawIndustrialPanel(tPanel, tx, ty, 278, 68, {
+      drawIndustrialPanel(tPanel, tx, ty, cardW, cardH, {
         fill: UI_THEME.panel,
         border: active ? UI_THEME.accentGreen : 0x22252b,
         borderWidth: active ? 1.8 : 1
       });
-      const tName = this.add.text(tx + 16, ty + 22, `[${tag}]  ${cnt} 件`, {
-        fontFamily: f, fontSize: '15px', fontStyle: 'bold', color: info.color
+      const tName = this.add.text(tx + 14, ty + 24, `[${tag}]  ${cnt} 件`, {
+        fontFamily: f, fontSize: '14px', fontStyle: 'bold', color: info.color
       }).setOrigin(0, 0.5).setDepth(42);
-      const tBonus = this.add.text(tx + 16, ty + 48, active ? `✓ 已激活：${info.bonus}+` : `再凑 ${2 - cnt} 件激活`, {
+      const tBonus = this.add.text(tx + 14, ty + 52, active ? `✓ 已激活：${info.bonus}+` : `再凑 ${2 - cnt} 件激活`, {
         fontFamily: f, fontSize: '12px', color: active ? UI_THEME.accentGreenHex : UI_THEME.textMuted
       }).setOrigin(0, 0.5).setDepth(42);
       this.modalObjects.push(tPanel, tName, tBonus);

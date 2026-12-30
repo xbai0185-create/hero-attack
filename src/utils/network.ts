@@ -301,6 +301,7 @@ export type NetMessage =
   | { type: 'shop_ready'; id: string; reqId: string; ready: boolean }
   | { type: 'shop_merge'; id: string; reqId: string; slot: number }
   | { type: 'shop_sell'; id: string; reqId: string; slot: number }
+  | { type: 'module_buy'; id: string; reqId: string; moduleId: ModuleId }
   | { type: 'module_equip'; id: string; reqId: string; weaponIdx: number; inventoryIdx: number; replaceSlotIdx?: number }
   | { type: 'module_unequip'; id: string; reqId: string; weaponIdx: number; slotIdx: number }
   | { type: 'module_salvage'; id: string; reqId: string; inventoryIdx: number }
@@ -318,6 +319,7 @@ export type GuestActionMessage =
   | { type: 'shop_ready'; reqId: string; ready: boolean }
   | { type: 'shop_merge'; reqId: string; slot: number }
   | { type: 'shop_sell'; reqId: string; slot: number }
+  | { type: 'module_buy'; reqId: string; moduleId: ModuleId }
   | { type: 'module_equip'; reqId: string; weaponIdx: number; inventoryIdx: number; replaceSlotIdx?: number }
   | { type: 'module_unequip'; reqId: string; weaponIdx: number; slotIdx: number }
   | { type: 'module_salvage'; reqId: string; inventoryIdx: number };
@@ -443,6 +445,9 @@ function parseNetMessage(raw: unknown): NetMessage | null {
       return raw as unknown as NetMessage;
     case 'shop_sell':
       if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.slot !== 'number') return null;
+      return raw as unknown as NetMessage;
+    case 'module_buy':
+      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.moduleId !== 'string') return null;
       return raw as unknown as NetMessage;
     case 'module_equip':
       if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.weaponIdx !== 'number' || typeof raw.inventoryIdx !== 'number') return null;
