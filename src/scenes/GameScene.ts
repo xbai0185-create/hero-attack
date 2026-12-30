@@ -661,11 +661,15 @@ export class GameScene extends Phaser.Scene {
               // 客机在整备阶段查看背包时，不强制踢回商店；记录最新键供返回后同步
               this.guestPrepRenderedKey = prepKey;
             } else if (this.mode !== wantMode || this.guestPrepRenderedKey !== prepKey) {
+              const enteringShop = this.mode !== 'shop' && wantMode === 'shop';
               this.guestPrepRenderedKey = prepKey;
               this.mode = wantMode;
               if (wantMode === 'levelup') {
                 this.renderLevelUp();
               } else {
+                if (enteringShop || this.moduleOffers.every(x => !x)) {
+                  this.rerollModuleShop(true, false);
+                }
                 this.renderShop();
               }
             }
