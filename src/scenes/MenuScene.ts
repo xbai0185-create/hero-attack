@@ -241,6 +241,7 @@ export class MenuScene extends Phaser.Scene {
       this.removeJoinDomOverlay();
       this.scene.start('GameScene', {
         endless: true,
+        heroId: this.selectedHeroId,
         coopRole: coopNet.role,
         coopPlayers: players.length,
         selectedGame,
@@ -922,6 +923,7 @@ export class MenuScene extends Phaser.Scene {
       sound.buy();
       this.scene.start('GameScene', {
         endless: true,
+        heroId: this.selectedHeroId,
         chapterId: chapter.id,
         difficulty: this.selectedDifficulty
       });

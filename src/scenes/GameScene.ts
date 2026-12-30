@@ -151,9 +151,34 @@ interface RemotePlayerState {
   shopOffers: Array<ShopOffer | null>;
   rerollCount: number;
   rerollCost: number;
+  moduleOffers: Array<ShopOffer | null>;
+  moduleRerollCount: number;
+  moduleRerollCost: number;
   shopReady: boolean;
   processedReqIds: Set<string>;
   pickedUpgrades: Array<{ name: string; desc: string; tier: WeaponTier }>;
+  activeCd: number;
+  activeBuffTimer: number;
+  staticCharge: number;
+  frostTrailTimer: number;
+  bubbleCount: number;
+  bubbleProgress: number;
+  bubbleScanTimer: number;
+  bubbleFallbackTimer: number;
+  decoyTimer: number;
+  turretStandTime: number;
+  turretActive: boolean;
+  mysticBarrierReady: boolean;
+  mysticBarrierTimer: number;
+  popcornGearCount: number;
+  popcornTriggerCd: number;
+  shieldRegenDelay: number;
+  magnetScrapCount: number;
+  magnetScrapTimer: number;
+  magnetVortexTimer: number;
+  scrapHitCds: Map<Enemy, number>;
+  starStacks: number;
+  starGainCd: number;
   downed: boolean;
   reviveProgress: number;
   reviveCount: number;
@@ -212,6 +237,8 @@ export class GameScene extends Phaser.Scene {
   private scrapHitCds = new Map<Enemy, number>();
   private lastRightTapAt = 0;
   private rightTouch: { active: boolean; id: number; sx: number; sy: number } = { active: false, id: -1, sx: 0, sy: 0 };
+  private lastRightTapX = 0;
+  private lastRightTapY = 0;
   private boundaryWarnText!: Phaser.GameObjects.Text;
   private bossHudTitle!: Phaser.GameObjects.Text;
   private bossHudStatus!: Phaser.GameObjects.Text;
@@ -449,9 +476,34 @@ export class GameScene extends Phaser.Scene {
           shopOffers: [null, null, null, null],
           rerollCount: 0,
           rerollCost: 3,
+          moduleOffers: [null, null, null, null],
+          moduleRerollCount: 0,
+          moduleRerollCost: 3,
           shopReady: false,
           processedReqIds: new Set<string>(),
           pickedUpgrades: [],
+          activeCd: 0,
+          activeBuffTimer: 0,
+          staticCharge: 0,
+          frostTrailTimer: 0,
+          bubbleCount: 0,
+          bubbleProgress: 0,
+          bubbleScanTimer: 0,
+          bubbleFallbackTimer: 0,
+          decoyTimer: HERO_PASSIVE_CONFIG.shadow_trickster.decoyInterval * 0.5,
+          turretStandTime: 0,
+          turretActive: false,
+          mysticBarrierReady: true,
+          mysticBarrierTimer: 0,
+          popcornGearCount: 0,
+          popcornTriggerCd: 0,
+          shieldRegenDelay: 0,
+          magnetScrapCount: 0,
+          magnetScrapTimer: 0,
+          magnetVortexTimer: 0,
+          scrapHitCds: new Map<Enemy, number>(),
+          starStacks: 0,
+          starGainCd: 0,
           downed: false,
           reviveProgress: 0,
           reviveCount: 0,
@@ -580,8 +632,23 @@ export class GameScene extends Phaser.Scene {
             if (typeof me.rerollCost === 'number') {
               this.rerollCost = me.rerollCost;
             }
+            if (Array.isArray(me.moduleOffers)) {
+              this.moduleOffers = me.moduleOffers;
+            }
+            if (typeof me.moduleRerollCost === 'number') {
+              this.moduleRerollCost = me.moduleRerollCost;
+            }
             if (typeof me.shopReady === 'boolean') {
               this.guestShopReady = me.shopReady;
+            }
+            if (typeof me.activeCd === 'number') {
+              this.player.activeCd = me.activeCd;
+            }
+            if (typeof me.kills === 'number') {
+              this.killsTotal = me.kills;
+            }
+            if (Array.isArray(me.pickedUpgrades)) {
+              this.pickedUpgrades = me.pickedUpgrades;
             }
             if (Array.isArray(me.weapons)) {
               this.weaponSys.equipped = me.weapons.map(w => ({
@@ -652,8 +719,10 @@ export class GameScene extends Phaser.Scene {
               lur: this.levelUpRerollCost,
               lup: this.levelUpPicks.map(p => `${p.name}:${p.tier}`),
               rc: this.rerollCost,
+              mrc: this.moduleRerollCost,
               sr: this.guestShopReady,
               so: this.shopOffers.map(o => o ? `${o.kind}:${o.defId ?? o.moduleId ?? ''}:${o.tier ?? 0}:${o.price}:${o.bought ? 1 : 0}:${o.locked ? 1 : 0}` : 'null'),
+              mo: this.moduleOffers.map(o => o ? `${o.moduleId ?? ''}:${o.price}:${o.bought ? 1 : 0}:${o.locked ? 1 : 0}` : 'null'),
               eq: this.weaponSys.equipped.map(w => `${w.defId}:${w.tier}:${(w.modules ?? []).join(',')}`),
               mi: this.weaponSys.moduleInventory.join(',')
             });
@@ -661,15 +730,11 @@ export class GameScene extends Phaser.Scene {
               // 客机在整备阶段查看背包时，不强制踢回商店；记录最新键供返回后同步
               this.guestPrepRenderedKey = prepKey;
             } else if (this.mode !== wantMode || this.guestPrepRenderedKey !== prepKey) {
-              const enteringShop = this.mode !== 'shop' && wantMode === 'shop';
               this.guestPrepRenderedKey = prepKey;
               this.mode = wantMode;
               if (wantMode === 'levelup') {
                 this.renderLevelUp();
               } else {
-                if (enteringShop || this.moduleOffers.every(x => !x)) {
-                  this.rerollModuleShop(true, false);
-                }
                 this.renderShop();
               }
             }
@@ -1138,8 +1203,23 @@ export class GameScene extends Phaser.Scene {
       });
       kb.on('keydown-R', () => {
         if (this.mode !== 'shop') return;
-        if (this.shopTab === 'weapons') this.rerollShop(false);
-        else if (this.shopTab === 'modules') this.rerollModuleShop(false);
+        if (this.shopTab === 'weapons') {
+          if (this.coopRole === 'guest') {
+            if (this.gears < this.rerollCost) return;
+            sound.pickup();
+            coopNet.sendAction({ type: 'shop_refresh', reqId: this.nextGuestReqId() });
+            return;
+          }
+          this.rerollShop(false);
+        } else if (this.shopTab === 'modules') {
+          if (this.coopRole === 'guest') {
+            if (this.gears < this.moduleRerollCost) return;
+            sound.pickup();
+            coopNet.sendAction({ type: 'module_refresh', reqId: this.nextGuestReqId() });
+            return;
+          }
+          this.rerollModuleShop(false);
+        }
       });
       kb.on('keydown-E', () => {
         if (this.mode !== 'playing') return;
@@ -1163,8 +1243,23 @@ export class GameScene extends Phaser.Scene {
 
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       if (this.mode !== 'playing') return;
-      // 触控设备：开启摇杆时由左半屏浮动 DOM 摇杆接管；关闭摇杆时改为以角色为中心点随手指移动
+      // 触控设备：右半屏双击发动角色主技能；开启摇杆时左半屏由浮动 DOM 摇杆接管；关闭摇杆时以角色为中心随手指移动
       if (this.isTouch && pointer.wasTouch) {
+        const isRightHalf = pointer.x >= this.scale.width * 0.5;
+        if (isRightHalf && pointer.y >= 64) {
+          const now = performance.now();
+          const dtTap = now - this.lastRightTapAt;
+          const distTap = Math.hypot(pointer.x - this.lastRightTapX, pointer.y - this.lastRightTapY);
+          if (dtTap > 0 && dtTap <= 320 && distTap <= 110) {
+            this.lastRightTapAt = 0;
+            sound.unlock();
+            this.activateHeroSkill();
+            return;
+          }
+          this.lastRightTapAt = now;
+          this.lastRightTapX = pointer.x;
+          this.lastRightTapY = pointer.y;
+        }
         if (this.settings.showJoystick) return;
         if (this.touchFollow.active) return;
         sound.unlock();
@@ -2354,9 +2449,14 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  /** 统一英雄主动技能（按 E 触发） */
+  /** 统一英雄主动技能（按 E 或手机右半屏双击触发） */
   private activateHeroSkill(): void {
     if (this.localDowned || this.player.activeCd > 0) return;
+    if (this.coopRole === 'guest') {
+      sound.unlock();
+      coopNet.sendAction({ type: 'active_skill', reqId: this.nextGuestReqId() });
+      return;
+    }
     const id = this.player.characterId;
     const up = this.player.coreUpgradeLevel;
     const dmgScale = Math.max(0.25, 1 + this.player.stats.dmgPct / 100);
@@ -2918,8 +3018,44 @@ export class GameScene extends Phaser.Scene {
   }
 
   private damageRemotePlayer(rp: RemotePlayerState, rawDmg: number, hurtCdSec: number): void {
+    if (rp.characterId === 'magnet_miner' && rp.magnetVortexTimer > 0) {
+      return;
+    }
+    if (rp.characterId === 'bubble_keeper' && rp.bubbleCount > 0) {
+      rp.bubbleCount -= 1;
+      rp.hurtCd = HERO_PASSIVE_CONFIG.bubble_keeper.blockInvulnSec;
+      this.queueCoopSfx('shield', rp.x, rp.y, rp.id, true);
+      this.queueCoopFloat(rp.x, rp.y - 42, '○ 泡泡抵挡!', '#7dd3fc', 16, true, true);
+      return;
+    }
+    if (rp.characterId === 'mystic_doc' && rp.mysticBarrierReady) {
+      const mCfg = HERO_PASSIVE_CONFIG.mystic_doc;
+      rp.mysticBarrierReady = false;
+      rp.mysticBarrierTimer = mCfg.barrierCd;
+      rp.hurtCd = 0.65;
+      const dmgScale = Math.max(0.25, 1 + rp.stats.dmgPct / 100);
+      const pulseDmg = Math.round((mCfg.barrierPulseDmgBase + this.wave * 3) * dmgScale);
+      this.queueCoopSfx('shield', rp.x, rp.y, rp.id, true);
+      this.killRings.push({ x: rp.x, y: rp.y, rStart: 14, rEnd: mCfg.barrierPulseRadius, life: 0.34, maxLife: 0.34, color: 0xfbbf24, lineW: 5, alpha: 0.9 });
+      for (const e of this.enemies) {
+        if (e.hp <= 0 || e.spawnWarn > 0) continue;
+        const dx = e.x - rp.x;
+        const dy = e.y - rp.y;
+        const d = Math.hypot(dx, dy);
+        if (d <= mCfg.barrierPulseRadius + e.r) {
+          const nx = d > 0.001 ? dx / d : 1;
+          const ny = d > 0.001 ? dy / d : 0;
+          this.damageEnemy(e, pulseDmg, false, nx * mCfg.barrierKnockback, ny * mCfg.barrierKnockback, e.x, e.y, 0xfbbf24);
+        }
+      }
+      this.queueCoopFloat(rp.x, rp.y - 44, '✦ 法阵格挡!', '#fbbf24', 16, true, true);
+      return;
+    }
     rp.hurtCd = hurtCdSec;
     rp.hurtFlash = 0.14;
+    rp.shieldRegenDelay = rp.characterId === 'tech_genius'
+      ? HERO_PASSIVE_CONFIG.tech_genius.shieldRegenDelay
+      : 4.2;
     let dmg = Math.max(0, rawDmg);
     if (rp.shield > 0) {
       const absorbed = Math.min(rp.shield, dmg);
@@ -3045,11 +3181,25 @@ export class GameScene extends Phaser.Scene {
   /** M3.3 房主权威驱动每位远程玩家的完整武器系统：与房主共用同一套武器、模块、协同与弹道逻辑 */
   private stepRemotePlayerWeapons(rp: RemotePlayerState, dt: number): void {
     const hero = HERO_POOL.find(h => h.id === rp.characterId);
+    let effectiveStats = rp.stats;
+    if (rp.characterId === 'heavy_cannon' && rp.turretActive) {
+      const hCfg = HERO_PASSIVE_CONFIG.heavy_cannon;
+      effectiveStats = {
+        ...rp.stats,
+        atkSpd: rp.stats.atkSpd + Math.round(hCfg.turretAtkSpdBonus * 100),
+        dmgPct: Math.round(((1 + rp.stats.dmgPct / 100) * hCfg.turretDmgMult - 1) * 100)
+      };
+    } else if (rp.characterId === 'tech_genius' && rp.activeBuffTimer > 0) {
+      effectiveStats = {
+        ...rp.stats,
+        atkSpd: rp.stats.atkSpd + 25
+      };
+    }
     const actor = {
       id: rp.id,
       x: rp.x,
       y: rp.y,
-      stats: rp.stats,
+      stats: effectiveStats,
       weaponSys: rp.weaponSys,
       isMage: Boolean(hero?.isMage),
       isHost: false
@@ -3164,12 +3314,25 @@ export class GameScene extends Phaser.Scene {
       rp.rerollCount += 1;
       rp.rerollCost = Math.floor(3 + this.wave * 0.9 + rp.rerollCount * (1 + Math.floor(this.wave * 0.4)));
     }
-    let moduleCount = rp.shopOffers.filter(o => o?.locked && !o.bought && o.kind === 'module').length;
     for (let i = 0; i < 4; i++) {
       if (rp.shopOffers[i]?.locked && !rp.shopOffers[i]?.bought) continue;
-      const offer = this.rollShopOfferFor(rp.stats.luck, rp.weaponSys.equipped, moduleCount < 1, rp.characterId);
-      if (offer.kind === 'module') moduleCount += 1;
-      rp.shopOffers[i] = offer;
+      // 武器商店只刷武器，避免模块卡在武器页签被渲染为「已售出」
+      rp.shopOffers[i] = this.rollShopOfferFor(rp.stats.luck, rp.weaponSys.equipped, false, rp.characterId);
+    }
+  }
+
+  private rerollRemoteModuleShop(rp: RemotePlayerState, free = false): void {
+    if (!free) {
+      if (rp.gears < rp.moduleRerollCost) return;
+      rp.gears -= rp.moduleRerollCost;
+      rp.moduleRerollCount += 1;
+      rp.moduleRerollCost = Math.floor(3 + this.wave * 0.9 + rp.moduleRerollCount * (1 + Math.floor(this.wave * 0.4)));
+    }
+    for (let i = 0; i < 4; i++) {
+      if (rp.moduleOffers[i]?.locked && !rp.moduleOffers[i]?.bought) continue;
+      const moduleId = getRandomModuleId(this.wave, rp.stats.luck);
+      const price = getModuleShopPrice(moduleId, this.wave);
+      rp.moduleOffers[i] = { kind: 'module', moduleId, price, locked: false, bought: false };
     }
   }
 
@@ -3204,6 +3367,9 @@ export class GameScene extends Phaser.Scene {
       rp.rerollCount = 0;
       rp.rerollCost = Math.floor(3 + this.wave * 0.9);
       this.rerollRemoteShop(rp, true);
+      rp.moduleRerollCount = 0;
+      rp.moduleRerollCost = Math.floor(3 + this.wave * 0.9);
+      this.rerollRemoteModuleShop(rp, true);
     }
 
     if (this.pendingLevelUps > 0) {
@@ -3226,6 +3392,20 @@ export class GameScene extends Phaser.Scene {
       return;
     }
 
+    if (msg.type === 'active_skill') {
+      if (this.mode !== 'playing') return;
+      const rp = this.remotePlayers.find(p => p.id === authId);
+      if (!rp || rp.downed || rp.activeCd > 0) return;
+      if (rp.processedReqIds.has(msg.reqId)) return;
+      rp.processedReqIds.add(msg.reqId);
+      if (rp.processedReqIds.size > 120) {
+        const first = rp.processedReqIds.values().next().value;
+        if (first) rp.processedReqIds.delete(first);
+      }
+      this.activateRemoteHeroSkill(rp);
+      return;
+    }
+
     if (
       msg.type !== 'upgrade_select' &&
       msg.type !== 'levelup_refresh' &&
@@ -3236,6 +3416,8 @@ export class GameScene extends Phaser.Scene {
       msg.type !== 'shop_merge' &&
       msg.type !== 'shop_sell' &&
       msg.type !== 'module_buy' &&
+      msg.type !== 'module_refresh' &&
+      msg.type !== 'module_lock' &&
       msg.type !== 'module_equip' &&
       msg.type !== 'module_unequip' &&
       msg.type !== 'module_salvage'
@@ -3321,11 +3503,31 @@ export class GameScene extends Phaser.Scene {
     }
 
     if (msg.type === 'module_buy') {
-      if (!(msg.moduleId in MODULE_DEFS)) return;
-      const price = getModuleShopPrice(msg.moduleId, this.wave);
-      if (rp.gears < price) return;
-      rp.gears -= price;
-      rp.weaponSys.addModule(msg.moduleId);
+      const offer = rp.moduleOffers[msg.slot];
+      if (!offer || offer.bought || !offer.moduleId || rp.gears < offer.price) return;
+      if (msg.moduleId && msg.moduleId !== offer.moduleId) return;
+      rp.gears -= offer.price;
+      rp.weaponSys.addModule(offer.moduleId);
+      offer.bought = true;
+      offer.locked = false;
+      if (rp.moduleOffers.every(x => !x || x.bought)) {
+        this.rerollRemoteModuleShop(rp, true);
+      }
+      this.broadcastCoopSnapshot();
+      return;
+    }
+
+    if (msg.type === 'module_refresh') {
+      if (rp.gears < rp.moduleRerollCost) return;
+      this.rerollRemoteModuleShop(rp, false);
+      this.broadcastCoopSnapshot();
+      return;
+    }
+
+    if (msg.type === 'module_lock') {
+      const offer = rp.moduleOffers[msg.slot];
+      if (!offer || offer.bought) return;
+      offer.locked = !offer.locked;
       this.broadcastCoopSnapshot();
       return;
     }
@@ -3397,6 +3599,445 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  /** 房主权威执行远程队友的主动技能（支持全部 10 位英雄） */
+  private activateRemoteHeroSkill(rp: RemotePlayerState): void {
+    if (rp.downed || rp.activeCd > 0) return;
+    const id = rp.characterId;
+    const dmgScale = Math.max(0.25, 1 + rp.stats.dmgPct / 100);
+
+    if (id === 'tech_genius') {
+      const cfg = HERO_PASSIVE_CONFIG.tech_genius;
+      rp.activeCd = cfg.activeCooldown;
+      rp.activeBuffTimer = cfg.activeOverclockSec;
+      rp.shield = Math.min(rp.maxShield, rp.shield + cfg.activeShieldRestore);
+      this.queueCoopSfx('shield', rp.x, rp.y, rp.id, true);
+      this.killRings.push({ x: rp.x, y: rp.y, rStart: 16, rEnd: cfg.activeKnockbackRadius, life: 0.3, maxLife: 0.3, color: 0xf97316, lineW: 4, alpha: 0.85 });
+      for (const e of this.enemies) {
+        if (e.hp <= 0 || e.spawnWarn > 0) continue;
+        const dx = e.x - rp.x;
+        const dy = e.y - rp.y;
+        const d = Math.hypot(dx, dy);
+        if (d <= cfg.activeKnockbackRadius + e.r) {
+          const nx = d > 0.001 ? dx / d : 1;
+          const ny = d > 0.001 ? dy / d : 0;
+          e.vx += nx * 360;
+          e.vy += ny * 360;
+        }
+      }
+      this.techTurrets.push({
+        x: rp.x,
+        y: rp.y,
+        life: cfg.turretDuration,
+        maxLife: cfg.turretDuration,
+        fireTimer: 0.12,
+        angle: 0
+      });
+      this.queueCoopFloat(rp.x, rp.y - 46, '🤖哨戒炮塔部署!', '#f97316', 17, true, true);
+      return;
+    }
+
+    if (id === 'mystic_doc') {
+      const cfg = HERO_PASSIVE_CONFIG.mystic_doc;
+      rp.activeCd = cfg.activeCooldown;
+      const heal = cfg.activeHeal;
+      rp.hp = Math.min(rp.maxHp, rp.hp + heal);
+      rp.shield = rp.maxShield;
+      this.queueCoopSfx('shield', rp.x, rp.y, rp.id, true);
+      this.killRings.push({ x: rp.x, y: rp.y, rStart: 16, rEnd: cfg.activeFreezeRadius, life: 0.38, maxLife: 0.38, color: 0x10b981, lineW: 5, alpha: 0.9 });
+      for (const e of this.enemies) {
+        if (e.hp <= 0 || e.spawnWarn > 0) continue;
+        if (Math.hypot(e.x - rp.x, e.y - rp.y) <= cfg.activeFreezeRadius + e.r) {
+          e.applySlow(cfg.activeFreezeSec, 0.2);
+        }
+      }
+      this.queueCoopFloat(rp.x, rp.y - 48, `✦ 时间回溯 +${heal}生命`, '#10b981', 17, true, true);
+      return;
+    }
+
+    if (id === 'thunder_bean') {
+      const cfg = HERO_PASSIVE_CONFIG.thunder_bean;
+      rp.activeCd = cfg.activeCooldown;
+      const r = cfg.slamRadius;
+      const dmg = Math.round((cfg.slamDmgBase + this.wave * 4.5) * dmgScale);
+      const hx = rp.x + rp.facing * 48;
+      const hy = rp.y + 22;
+      this.queueCoopSfx('boom', rp.x, rp.y, rp.id, true);
+      this.queueCoopSfx('zap', rp.x, rp.y, rp.id, true);
+      this.killRings.push({ x: rp.x, y: rp.y, rStart: 18, rEnd: r, life: 0.68, maxLife: 0.68, color: 0x38bdf8, lineW: 6, alpha: 0.9 });
+      for (let i = 0; i < 6; i++) {
+        const ang = (Math.PI * 2 * i) / 6 + Math.random() * 0.25;
+        rp.weaponSys.lightnings.push({
+          x1: hx,
+          y1: hy,
+          x2: hx + Math.cos(ang) * (r * 0.78),
+          y2: hy + Math.sin(ang) * (r * 0.78),
+          life: 0.62
+        });
+      }
+      for (const e of this.enemies) {
+        if (e.hp <= 0 || e.spawnWarn > 0) continue;
+        const dx = e.x - rp.x;
+        const dy = e.y - rp.y;
+        const d = Math.hypot(dx, dy);
+        if (d <= r + e.r) {
+          const nx = d > 0.001 ? dx / d : 1;
+          const ny = d > 0.001 ? dy / d : 0;
+          e.applyShock(2.0);
+          this.damageEnemy(e, dmg, false, nx * cfg.slamKnockback, ny * cfg.slamKnockback, e.x, e.y, 0x38bdf8, { isLightning: true });
+        }
+      }
+      this.queueCoopFloat(rp.x, rp.y - 48, '⚡雷霆砸地!', '#38bdf8', 18, true, true);
+      return;
+    }
+
+    if (id === 'heavy_cannon') {
+      const cfg = HERO_PASSIVE_CONFIG.heavy_cannon;
+      rp.activeCd = cfg.activeCooldown;
+      const count = cfg.salvoCount;
+      const dmg = Math.round((cfg.salvoDmgBase + this.wave * 3.5) * dmgScale);
+      this.queueCoopSfx('boom', rp.x, rp.y, rp.id, true);
+      for (let i = 0; i < count; i++) {
+        const ang = (Math.PI * 2 * i) / count;
+        rp.weaponSys.bullets.push({
+          defId: 'missile',
+          x: rp.x,
+          y: rp.y,
+          vx: Math.cos(ang) * 420,
+          vy: Math.sin(ang) * 420,
+          dmg,
+          color: 0xfacc15,
+          hexColor: '#facc15',
+          life: 1.4,
+          pierce: 0,
+          splash: cfg.salvoSplash,
+          isCrit: false,
+          r: 8,
+          homing: true,
+          hitSet: new Set()
+        });
+      }
+      this.queueCoopFloat(rp.x, rp.y - 48, '✦ 全弹发射!', '#facc15', 18, true, true);
+      return;
+    }
+
+    if (id === 'frost_penguin') {
+      const cfg = HERO_PASSIVE_CONFIG.frost_penguin;
+      rp.activeCd = cfg.activeCooldown;
+      rp.activeBuffTimer = cfg.novaSpeedSec;
+      const dmg = Math.round((cfg.novaDmgBase + this.wave * 3) * dmgScale);
+      this.queueCoopSfx('shield', rp.x, rp.y, rp.id, true);
+      this.killRings.push({ x: rp.x, y: rp.y, rStart: 16, rEnd: cfg.novaRadius, life: 0.36, maxLife: 0.36, color: 0x7dd3fc, lineW: 5, alpha: 0.9 });
+      for (const e of this.enemies) {
+        if (e.hp <= 0 || e.spawnWarn > 0) continue;
+        if (Math.hypot(e.x - rp.x, e.y - rp.y) <= cfg.novaRadius + e.r) {
+          e.applySlow(cfg.novaFreezeSec, 0.25);
+          this.damageEnemy(e, dmg, false, 0, 0, e.x, e.y, 0x7dd3fc);
+        }
+      }
+      this.queueCoopFloat(rp.x, rp.y - 48, '❄ 极寒新星!', '#7dd3fc', 18, true, true);
+      return;
+    }
+
+    if (id === 'bubble_keeper') {
+      const cfg = HERO_PASSIVE_CONFIG.bubble_keeper;
+      rp.activeCd = cfg.activeCooldown;
+      const dmg = Math.round((cfg.activeBaseDmg + this.wave * 3.5) * dmgScale);
+      this.queueCoopSfx('boom', rp.x, rp.y, rp.id, true);
+      this.killRings.push({ x: rp.x, y: rp.y, rStart: 18, rEnd: cfg.activeRadius, life: 0.42, maxLife: 0.42, color: 0xe879f9, lineW: 6, alpha: 0.9 });
+      for (const e of this.enemies) {
+        if (e.hp <= 0 || e.spawnWarn > 0) continue;
+        if (Math.hypot(e.x - rp.x, e.y - rp.y) <= cfg.activeRadius + e.r) {
+          e.applyBubbleTrap(cfg.activeFreezeSec);
+          this.damageEnemy(e, dmg, false, 0, 0, e.x, e.y, 0xbae6fd);
+        }
+      }
+      this.queueCoopFloat(rp.x, rp.y - 48, '○ 泡泡大爆仓!', '#e879f9', 18, true, true);
+      return;
+    }
+
+    if (id === 'shadow_trickster') {
+      const cfg = HERO_PASSIVE_CONFIG.shadow_trickster;
+      rp.activeCd = cfg.activeCooldown;
+      rp.activeBuffTimer = cfg.cloneDuration;
+      this.queueCoopSfx('shield', rp.x, rp.y, rp.id, true);
+      for (let i = 0; i < cfg.cloneCount; i++) {
+        const ang = (Math.PI * 2 * i) / cfg.cloneCount + Math.random() * 0.35;
+        const dist = cfg.cloneMinRadius + Math.random() * (cfg.cloneSpreadRadius - cfg.cloneMinRadius);
+        this.shadowDecoys.push({
+          x: rp.x + Math.cos(ang) * dist,
+          y: rp.y + Math.sin(ang) * dist,
+          life: cfg.cloneDuration,
+          maxLife: cfg.cloneDuration,
+          isClone: true,
+          fireTimer: 0.15
+        });
+      }
+      this.queueCoopFloat(rp.x, rp.y - 48, '✦ 千影乱舞!', '#a855f7', 18, true, true);
+      return;
+    }
+
+    if (id === 'magnet_miner') {
+      const cfg = HERO_PASSIVE_CONFIG.magnet_miner;
+      rp.activeCd = cfg.activeCooldown;
+      rp.magnetVortexTimer = cfg.vortexDuration;
+      const r = cfg.vortexRadius;
+      const dmg = Math.round((cfg.endBlastDmg + this.wave * 3) * dmgScale);
+      this.queueCoopSfx('zap', rp.x, rp.y, rp.id, true);
+      this.killRings.push({ x: rp.x, y: rp.y, rStart: 16, rEnd: r, life: 0.42, maxLife: 0.42, color: 0xfacc15, lineW: 5, alpha: 0.9 });
+      for (const e of this.enemies) {
+        if (e.hp <= 0 || e.spawnWarn > 0) continue;
+        const dx = e.x - rp.x;
+        const dy = e.y - rp.y;
+        const d = Math.hypot(dx, dy);
+        if (d <= r + e.r) {
+          const nx = d > 0.001 ? dx / d : 1;
+          const ny = d > 0.001 ? dy / d : 0;
+          this.damageEnemy(e, dmg, false, nx * cfg.endBlastKnockback, ny * cfg.endBlastKnockback, e.x, e.y, 0xfacc15);
+        }
+      }
+      this.queueCoopFloat(rp.x, rp.y - 48, '◎ 磁暴脉冲!', '#facc15', 18, true, true);
+      return;
+    }
+
+    if (id === 'popcorn_chef') {
+      const cfg = HERO_PASSIVE_CONFIG.popcorn_chef;
+      rp.activeCd = cfg.activeCooldown;
+      const waveDmg = Math.round((cfg.waveDmg + this.wave * 3.5) * dmgScale);
+      const popDmg = Math.round((cfg.salvoDmg + this.wave * 2) * dmgScale);
+      this.queueCoopSfx('boom', rp.x, rp.y, rp.id, true);
+      this.killRings.push({ x: rp.x, y: rp.y, rStart: 16, rEnd: cfg.waveRadius, life: 0.38, maxLife: 0.38, color: 0xf97316, lineW: 5, alpha: 0.9 });
+      for (const e of this.enemies) {
+        if (e.hp <= 0 || e.spawnWarn > 0) continue;
+        const dx = e.x - rp.x;
+        const dy = e.y - rp.y;
+        const d = Math.hypot(dx, dy);
+        if (d <= cfg.waveRadius + e.r) {
+          const nx = d > 0.001 ? dx / d : 1;
+          const ny = d > 0.001 ? dy / d : 0;
+          this.damageEnemy(e, waveDmg, false, nx * 360, ny * 360, e.x, e.y, 0xf97316);
+          e.applyBurn(cfg.burnSec, cfg.burnDps);
+        }
+      }
+      const aliveTargets = this.enemies.filter(en => en.hp > 0 && en.spawnWarn <= 0);
+      for (let i = 0; i < cfg.salvoCount; i++) {
+        let ang = (Math.PI * 2 * i) / cfg.salvoCount + Math.random() * 0.25;
+        if (aliveTargets.length > 0) {
+          const t = aliveTargets[i % aliveTargets.length];
+          ang = Math.atan2(t.y - rp.y, t.x - rp.x) + (Math.random() - 0.5) * 0.2;
+        }
+        rp.weaponSys.bullets.push({
+          defId: 'grenade',
+          x: rp.x,
+          y: rp.y,
+          vx: Math.cos(ang) * 320,
+          vy: Math.sin(ang) * 320,
+          dmg: popDmg,
+          color: 0xfef08a,
+          hexColor: '#fef08a',
+          life: 0.85,
+          pierce: 0,
+          splash: cfg.salvoSplash,
+          isCrit: false,
+          r: 7,
+          homing: false,
+          hitSet: new Set()
+        });
+      }
+      this.queueCoopFloat(rp.x, rp.y - 48, '✦ 爆锅大出炉!', '#f97316', 18, true, true);
+      return;
+    }
+
+    if (id === 'star_seer') {
+      const cfg = HERO_PASSIVE_CONFIG.star_seer;
+      rp.activeCd = cfg.activeCooldown;
+      const target = this.enemies.find(en => en.hp > 0 && en.spawnWarn <= 0);
+      const bx = target ? target.x : rp.x + rp.facing * 120;
+      const by = target ? target.y : rp.y;
+      this.queueCoopSfx('shield', rp.x, rp.y, rp.id, true);
+      this.blackHoles.push({ x: bx, y: by, r: cfg.bhRadius, life: cfg.bhDuration, maxLife: cfg.bhDuration, tickTimer: 0.25 });
+      this.queueCoopFloat(bx, by - 36, '★ 引力小黑洞!', '#ffd54f', 17, true, true);
+    }
+  }
+
+  /** 房主权威驱动远程队友的实时英雄被动（落雷/留霜/吸弹/替身/架炮） */
+  private stepRemoteHeroPassive(rp: RemotePlayerState, dt: number, moveMag: number): void {
+    const id = rp.characterId;
+    const dmgScale = Math.max(0.25, 1 + rp.stats.dmgPct / 100);
+    if (rp.popcornTriggerCd > 0) rp.popcornTriggerCd = Math.max(0, rp.popcornTriggerCd - dt);
+
+    if (id === 'mystic_doc' && !rp.mysticBarrierReady) {
+      rp.mysticBarrierTimer -= dt;
+      if (rp.mysticBarrierTimer <= 0) {
+        rp.mysticBarrierReady = true;
+        this.queueCoopSfx('shield', rp.x, rp.y, rp.id, true);
+        this.queueCoopFloat(rp.x, rp.y - 44, '✦ 金色法阵就绪', '#fbbf24', 13, true, true);
+      }
+      return;
+    }
+
+    if (id === 'thunder_bean') {
+      if (moveMag > 0.08) {
+        const cfg = HERO_PASSIVE_CONFIG.thunder_bean;
+        rp.staticCharge = Math.min(100, rp.staticCharge + cfg.chargePerMoveSec * dt);
+        if (rp.staticCharge >= 100) {
+          rp.staticCharge = 0;
+          const dmg = Math.round((cfg.boltDmgBase + this.wave * 3.5) * dmgScale);
+          this.queueCoopSfx('zap', rp.x, rp.y, rp.id, true);
+          this.killRings.push({ x: rp.x, y: rp.y, rStart: 12, rEnd: cfg.boltRadius, life: 0.28, maxLife: 0.28, color: 0x38bdf8, lineW: 4, alpha: 0.85 });
+          for (const e of this.enemies) {
+            if (e.hp <= 0 || e.spawnWarn > 0) continue;
+            const dx = e.x - rp.x;
+            const dy = e.y - rp.y;
+            const d = Math.hypot(dx, dy);
+            if (d <= cfg.boltRadius + e.r) {
+              const nx = d > 0.001 ? dx / d : 1;
+              const ny = d > 0.001 ? dy / d : 0;
+              e.applyShock(1.6);
+              rp.weaponSys.lightnings.push({ x1: rp.x, y1: rp.y - 160, x2: e.x, y2: e.y, life: 0.16 });
+              this.damageEnemy(e, dmg, false, nx * cfg.boltKnockback, ny * cfg.boltKnockback, e.x, e.y, 0x38bdf8, { isLightning: true });
+            }
+          }
+        }
+      }
+      return;
+    }
+
+    if (id === 'frost_penguin' && moveMag > 0.08) {
+      const fCfg = HERO_PASSIVE_CONFIG.frost_penguin;
+      rp.frostTrailTimer -= dt;
+      if (rp.frostTrailTimer <= 0) {
+        rp.frostTrailTimer = fCfg.trailSpawnInterval;
+        this.frostTrails.push({ x: rp.x, y: rp.y + 8, r: fCfg.trailRadius, life: fCfg.trailDuration, maxLife: fCfg.trailDuration });
+      }
+      return;
+    }
+
+    if (id === 'bubble_keeper') {
+      const bCfg = HERO_PASSIVE_CONFIG.bubble_keeper;
+      rp.bubbleScanTimer -= dt;
+      if (rp.bubbleScanTimer <= 0) {
+        rp.bubbleScanTimer = bCfg.scanInterval;
+        for (const eb of this.enemyBullets) {
+          if (eb.life <= 0) continue;
+          if (Math.hypot(eb.x - rp.x, eb.y - rp.y) <= bCfg.absorbRadius) {
+            eb.life = 0;
+            rp.bubbleProgress += 1;
+            if (rp.bubbleProgress >= bCfg.bulletsPerBubble) {
+              rp.bubbleProgress -= bCfg.bulletsPerBubble;
+              rp.bubbleCount = Math.min(bCfg.maxBubbles, rp.bubbleCount + 1);
+              rp.bubbleFallbackTimer = 0;
+            }
+          }
+        }
+      }
+      if (rp.bubbleCount < bCfg.maxBubbles) {
+        rp.bubbleFallbackTimer += dt;
+        if (rp.bubbleFallbackTimer >= bCfg.passiveFallbackSec) {
+          rp.bubbleFallbackTimer = 0;
+          rp.bubbleCount = Math.min(bCfg.maxBubbles, rp.bubbleCount + 1);
+        }
+      }
+      return;
+    }
+
+    if (id === 'shadow_trickster') {
+      const sCfg = HERO_PASSIVE_CONFIG.shadow_trickster;
+      rp.decoyTimer -= dt;
+      if (rp.decoyTimer <= 0) {
+        rp.decoyTimer = sCfg.decoyInterval;
+        this.shadowDecoys.push({ x: rp.x, y: rp.y, life: sCfg.decoyDuration, maxLife: sCfg.decoyDuration, isClone: false, fireTimer: 99 });
+      }
+      return;
+    }
+
+    if (id === 'heavy_cannon') {
+      const hCfg = HERO_PASSIVE_CONFIG.heavy_cannon;
+      if (moveMag < 0.08) {
+        rp.turretStandTime += dt;
+        if (rp.turretStandTime >= hCfg.turretDelay && !rp.turretActive) {
+          rp.turretActive = true;
+          this.queueCoopFloat(rp.x, rp.y - 44, '◎ 架炮模式！', '#facc15', 14, true, true);
+        }
+      } else {
+        rp.turretStandTime = 0;
+        rp.turretActive = false;
+      }
+      return;
+    }
+
+    if (id === 'magnet_miner') {
+      const mCfg = HERO_PASSIVE_CONFIG.magnet_miner;
+      if (rp.magnetVortexTimer > 0) rp.magnetVortexTimer = Math.max(0, rp.magnetVortexTimer - dt);
+      if (rp.magnetScrapCount < mCfg.maxScraps) {
+        rp.magnetScrapTimer -= dt;
+        if (rp.magnetScrapTimer <= 0) {
+          rp.magnetScrapTimer = mCfg.scrapInterval;
+          rp.magnetScrapCount += 1;
+        }
+      }
+      if (rp.magnetScrapCount > 0) {
+        const powered = rp.magnetVortexTimer > 0;
+        const sDmg = Math.max(1, Math.round((mCfg.scrapDmg + this.wave * 1.2) * dmgScale * (powered ? mCfg.vortexScrapMult : 1)));
+        for (const [en, cd] of rp.scrapHitCds.entries()) {
+          if (en.hp <= 0 || cd - dt <= 0) rp.scrapHitCds.delete(en);
+          else rp.scrapHitCds.set(en, cd - dt);
+        }
+        const count = rp.magnetScrapCount;
+        for (let i = 0; i < count; i++) {
+          const a = this.animT * (powered ? 5.6 : 3.2) + (Math.PI * 2 * i) / count;
+          const sx = rp.x + Math.cos(a) * mCfg.scrapOrbitRadius;
+          const sy = rp.y + Math.sin(a) * mCfg.scrapOrbitRadius;
+          for (const e of this.enemies) {
+            if (e.hp <= 0 || e.spawnWarn > 0 || rp.scrapHitCds.has(e)) continue;
+            if (Math.hypot(e.x - sx, e.y - sy) <= e.r + 14) {
+              rp.scrapHitCds.set(e, mCfg.scrapHitCd);
+              e.applyShred(mCfg.magnetizeSec, mCfg.magnetizeDmgMult);
+              this.damageEnemy(e, sDmg, false, 0, 0, sx, sy, powered ? 0xc084fc : 0xd1d5db);
+            }
+          }
+        }
+      }
+      if (rp.magnetVortexTimer > 0) {
+        for (const pk of this.pickups) {
+          if (pk.life <= 0) continue;
+          const dx = rp.x - pk.x;
+          const dy = rp.y - pk.y;
+          const d = Math.hypot(dx, dy);
+          if (d > 10 && d <= mCfg.vortexRadius) {
+            pk.x += (dx / d) * 320 * dt;
+            pk.y += (dy / d) * 320 * dt;
+          }
+        }
+      }
+      return;
+    }
+
+    if (id === 'star_seer') {
+      const stCfg = HERO_PASSIVE_CONFIG.star_seer;
+      if (rp.starGainCd > 0) {
+        rp.starGainCd -= dt;
+        return;
+      }
+      const target = this.enemies.find(en => en.hp > 0 && en.spawnWarn <= 0);
+      if (!target) return;
+      rp.starGainCd = stCfg.starGainCd;
+      rp.starStacks += 1;
+      if (rp.starStacks >= stCfg.starsNeeded) {
+        rp.starStacks = 0;
+        const mDmg = Math.round((stCfg.meteorDmg + this.wave * 3) * dmgScale);
+        this.queueCoopSfx('boom', target.x, target.y, rp.id, true);
+        this.killRings.push({ x: target.x, y: target.y, rStart: 8, rEnd: stCfg.meteorRadius, life: 0.34, maxLife: 0.34, color: 0xffd54f, lineW: 4, alpha: 0.9 });
+        for (const en of this.enemies) {
+          if (en.hp <= 0 || en.spawnWarn > 0) continue;
+          if (Math.hypot(en.x - target.x, en.y - target.y) <= stCfg.meteorRadius + en.r) {
+            this.damageEnemy(en, mDmg, false, 0, 0, en.x, en.y, 0xffd54f);
+          }
+        }
+        this.queueCoopFloat(target.x, target.y - 34, '★ 星穹陨石!', '#ffd54f', 15, true, true);
+      }
+    }
+  }
+
   private stepCoopHost(dt: number): void {
     const reviveRadius = 68;
     const reviveDuration = 2.5;
@@ -3424,14 +4065,20 @@ export class GameScene extends Phaser.Scene {
     for (const rp of this.remotePlayers) {
       if (rp.hurtCd > 0) rp.hurtCd = Math.max(0, rp.hurtCd - dt);
       if (rp.hurtFlash > 0) rp.hurtFlash = Math.max(0, rp.hurtFlash - dt);
+      if (rp.activeCd > 0) rp.activeCd = Math.max(0, rp.activeCd - dt);
+      if (rp.activeBuffTimer > 0) rp.activeBuffTimer = Math.max(0, rp.activeBuffTimer - dt);
       if (rp.downed) {
         rp.walkPhase = 0;
         rp.weaponSys.updateFx(dt);
         continue;
       }
 
-      if (rp.shield < rp.maxShield && rp.hurtCd <= 0) {
-        rp.shield = Math.min(rp.maxShield, rp.shield + 2.6 * dt);
+      if (rp.shieldRegenDelay > 0) rp.shieldRegenDelay = Math.max(0, rp.shieldRegenDelay - dt);
+      if (rp.shield < rp.maxShield && rp.shieldRegenDelay <= 0) {
+        const regenRate = rp.characterId === 'tech_genius'
+          ? HERO_PASSIVE_CONFIG.tech_genius.shieldRegenRate
+          : 2.6;
+        rp.shield = Math.min(rp.maxShield, rp.shield + regenRate * dt);
       }
 
       const len = Math.hypot(rp.mx, rp.my);
@@ -3446,6 +4093,7 @@ export class GameScene extends Phaser.Scene {
       } else {
         rp.walkPhase = 0;
       }
+      this.stepRemoteHeroPassive(rp, dt, len);
 
       // 独立拾取：与房主一致的磁吸飞入动画，齿轮与经验归拾取者本人所有（M3.4/M3.5）
       const rpPickupRange = Math.max(pickupRadius, rp.stats.pickup || 0);
@@ -3465,6 +4113,40 @@ export class GameScene extends Phaser.Scene {
           if (pk.type === 'gear') {
             const gearGain = Math.max(1, Math.round(pk.val * getBattleEventModifiers(this.activeBattleEvent).gearDropMult));
             rp.gears += gearGain;
+            if (rp.characterId === 'popcorn_chef') {
+              const pCfg = HERO_PASSIVE_CONFIG.popcorn_chef;
+              rp.popcornGearCount += 1;
+              if (rp.popcornGearCount >= pCfg.gearsPerTrigger && rp.popcornTriggerCd <= 0) {
+                rp.popcornGearCount = 0;
+                rp.popcornTriggerCd = pCfg.triggerCooldown;
+                const pDmg = Math.round((pCfg.popcornDmg + this.wave * 2) * Math.max(0.25, 1 + rp.stats.dmgPct / 100));
+                const aliveTargets = this.enemies.filter(en => en.hp > 0 && en.spawnWarn <= 0);
+                for (let k = 0; k < pCfg.popcornCount; k++) {
+                  let ang = (Math.PI * 2 * k) / pCfg.popcornCount + Math.random() * 0.4;
+                  if (aliveTargets.length > 0) {
+                    const t = aliveTargets[k % aliveTargets.length];
+                    ang = Math.atan2(t.y - rp.y, t.x - rp.x) + (Math.random() - 0.5) * 0.25;
+                  }
+                  rp.weaponSys.bullets.push({
+                    defId: 'grenade',
+                    x: rp.x,
+                    y: rp.y,
+                    vx: Math.cos(ang) * 300,
+                    vy: Math.sin(ang) * 300,
+                    dmg: pDmg,
+                    color: 0xfef08a,
+                    hexColor: '#fef08a',
+                    life: 0.78,
+                    pierce: 0,
+                    splash: pCfg.popcornSplash,
+                    isCrit: false,
+                    r: 6,
+                    homing: false,
+                    hitSet: new Set()
+                  });
+                }
+              }
+            }
             if (pk.xp > 0) {
               rp.xp += pk.xp;
               while (rp.xp >= rp.nextXp) {
@@ -3662,6 +4344,9 @@ export class GameScene extends Phaser.Scene {
           gears: this.gears,
           pendingLevelUps: includePrep ? this.pendingLevelUps : undefined,
           shopReady: includePrep ? (effectiveMode === 'shop') : undefined,
+          scrapCount: this.player.characterId === 'magnet_miner' && this.player.magnetScrapCount > 0 ? this.player.magnetScrapCount : undefined,
+          scrapPow: this.player.characterId === 'magnet_miner' && this.player.magnetVortexTimer > 0 ? true : undefined,
+          bubbleCount: this.player.characterId === 'bubble_keeper' && this.player.bubbleCount > 0 ? this.player.bubbleCount : undefined,
           downed: this.localDowned,
           reviveProgress: r2(this.localReviveProgress),
           reviveCount: this.localReviveCount,
@@ -3673,7 +4358,7 @@ export class GameScene extends Phaser.Scene {
             y: Math.round(w.y),
             angle: r2(w.angle),
             kick: r2(w.kick),
-            modules: includePrep && w.modules?.length ? [...w.modules] : undefined
+            modules: w.modules?.length ? [...w.modules] : undefined
           }))
         },
         ...this.remotePlayers.map(rp => ({
@@ -3694,14 +4379,22 @@ export class GameScene extends Phaser.Scene {
           nextXp: rp.nextXp,
           level: rp.level,
           gears: rp.gears,
+          kills: rp.kills,
           pendingLevelUps: includePrep ? rp.pendingLevelUps : undefined,
           levelUpPicks: includePrep ? rp.levelUpPicks : undefined,
           levelUpRerollCost: includePrep ? rp.levelUpRerollCost : undefined,
           shopOffers: includePrep ? rp.shopOffers : undefined,
           rerollCost: includePrep ? rp.rerollCost : undefined,
+          moduleOffers: includePrep ? rp.moduleOffers : undefined,
+          moduleRerollCost: includePrep ? rp.moduleRerollCost : undefined,
           shopReady: includePrep ? rp.shopReady : undefined,
           stats: includePrep ? { ...rp.stats } : undefined,
           moduleInventory: includePrep ? [...rp.weaponSys.moduleInventory] : undefined,
+          pickedUpgrades: includePrep ? [...rp.pickedUpgrades] : undefined,
+          activeCd: r2(rp.activeCd),
+          scrapCount: rp.characterId === 'magnet_miner' && rp.magnetScrapCount > 0 ? rp.magnetScrapCount : undefined,
+          scrapPow: rp.characterId === 'magnet_miner' && rp.magnetVortexTimer > 0 ? true : undefined,
+          bubbleCount: rp.characterId === 'bubble_keeper' && rp.bubbleCount > 0 ? rp.bubbleCount : undefined,
           downed: rp.downed,
           reviveProgress: r2(rp.reviveProgress),
           reviveCount: rp.reviveCount,
@@ -3713,7 +4406,7 @@ export class GameScene extends Phaser.Scene {
             y: Math.round(w.y),
             angle: r2(w.angle),
             kick: r2(w.kick),
-            modules: includePrep && w.modules?.length ? [...w.modules] : undefined
+            modules: w.modules?.length ? [...w.modules] : undefined
           }))
         }))
       ],
@@ -3754,6 +4447,51 @@ export class GameScene extends Phaser.Scene {
         y: Math.round(b.y),
         fl: b.flash > 0 || undefined
       })),
+      turrets: this.techTurrets.length > 0
+        ? this.techTurrets.slice(0, 12).map(tr => ({
+            x: Math.round(tr.x),
+            y: Math.round(tr.y),
+            a: r2(tr.angle),
+            r: r2(Math.max(0, tr.life / Math.max(0.01, tr.maxLife)))
+          }))
+        : undefined,
+      decoys: this.shadowDecoys.length > 0
+        ? this.shadowDecoys.slice(0, 16).map(dc => ({
+            x: Math.round(dc.x),
+            y: Math.round(dc.y)
+          }))
+        : undefined,
+      blackHoles: this.blackHoles.length > 0
+        ? this.blackHoles.slice(0, 8).map(bh => ({
+            x: Math.round(bh.x),
+            y: Math.round(bh.y),
+            r: Math.round(bh.r),
+            p: r2(1 - bh.life / Math.max(0.01, bh.maxLife)),
+            an: bh.isAnchor || undefined
+          }))
+        : undefined,
+      frostTrails: this.frostTrails.length > 0
+        ? this.frostTrails.slice(0, 24).map(tr => ({
+            x: Math.round(tr.x),
+            y: Math.round(tr.y),
+            r: Math.round(tr.r),
+            a: r2(clamp(tr.life / Math.max(0.01, tr.maxLife), 0, 1))
+          }))
+        : undefined,
+      orbitals: this.orbitalStrikes.length > 0
+        ? this.orbitalStrikes.slice(0, 12).map(os => ({
+            x: Math.round(os.x),
+            y: Math.round(os.y),
+            r: Math.round(os.r),
+            p: r2(1 - os.delay / Math.max(0.01, os.maxDelay))
+          }))
+        : undefined,
+      popcorns: this.goldenPopcorns.length > 0
+        ? this.goldenPopcorns.slice(0, 16).map(gp => ({
+            x: Math.round(gp.x),
+            y: Math.round(gp.y)
+          }))
+        : undefined,
       rings: this.killRings.length > 0
         ? this.killRings.slice(0, 20).map(ring => {
             const t = 1 - ring.life / Math.max(0.01, ring.maxLife);
@@ -4305,18 +5043,29 @@ export class GameScene extends Phaser.Scene {
         }
       }
 
-      // 更新黄金焦糖米花拾取
+      // 更新黄金焦糖米花拾取（房主与远程队友均可拾取）
       for (let i = this.goldenPopcorns.length - 1; i >= 0; i--) {
         const gp = this.goldenPopcorns[i];
         gp.life -= dt;
+        const pcCfg = HERO_PASSIVE_CONFIG.popcorn_chef;
         if (Math.hypot(this.player.x - gp.x, this.player.y - gp.y) <= 34) {
-          const pcCfg = HERO_PASSIVE_CONFIG.popcorn_chef;
           this.player.stats.hp = Math.min(this.player.stats.maxHp, this.player.stats.hp + pcCfg.goldenHeal);
           this.player.activeCd = Math.max(0, this.player.activeCd - pcCfg.goldenCdReduce);
           this.spawnText(this.player.x, this.player.y - 36, `+${pcCfg.goldenHeal}生命 -1sCD`, '#facc15', 14, true);
           sound.pickup();
           this.goldenPopcorns.splice(i, 1);
-        } else if (gp.life <= 0) {
+          continue;
+        }
+        const pickedBy = this.remotePlayers.find(rp => !rp.downed && Math.hypot(rp.x - gp.x, rp.y - gp.y) <= 34);
+        if (pickedBy) {
+          pickedBy.hp = Math.min(pickedBy.maxHp, pickedBy.hp + pcCfg.goldenHeal);
+          pickedBy.activeCd = Math.max(0, pickedBy.activeCd - pcCfg.goldenCdReduce);
+          this.queueCoopSfx('pickup', gp.x, gp.y, pickedBy.id, true);
+          this.queueCoopFloat(pickedBy.x, pickedBy.y - 36, `+${pcCfg.goldenHeal}生命 -1sCD`, '#facc15', 14, true, true);
+          this.goldenPopcorns.splice(i, 1);
+          continue;
+        }
+        if (gp.life <= 0) {
           this.goldenPopcorns.splice(i, 1);
         }
       }
@@ -8103,6 +8852,12 @@ export class GameScene extends Phaser.Scene {
       const rerollBtn = createIndustrialButton(
         this, 1144, 102, 196, 38, `刷新模块 (-${this.moduleRerollCost} 齿币)`, 'secondary',
         () => {
+          if (this.coopRole === 'guest') {
+            if (!canReroll) return;
+            sound.pickup();
+            coopNet.sendAction({ type: 'module_refresh', reqId: this.nextGuestReqId() });
+            return;
+          }
           this.rerollModuleShop(false);
         },
         { fontSize: 13, disabled: !canReroll, depth: 43 }
@@ -8185,17 +8940,13 @@ export class GameScene extends Phaser.Scene {
           () => {
             if (!afford) return;
             if (this.coopRole === 'guest') {
-              const sent = coopNet.sendAction({ type: 'module_buy', reqId: this.nextGuestReqId(), moduleId: md.id });
+              const sent = coopNet.sendAction({ type: 'module_buy', reqId: this.nextGuestReqId(), slot: i, moduleId: md.id });
               if (!sent) {
                 this.spawnText(GAME_WIDTH / 2, 92, '连接异常，模块购买未发送', UI_THEME.accentRedHex, 15, true);
                 return;
               }
               sound.buy();
               this.spawnText(GAME_WIDTH / 2, 92, `已收入模块库：${md.name}`, md.hexColor, 15, true);
-              offer.bought = true;
-              offer.locked = false;
-              if (this.moduleOffers.every(x => !x || x.bought)) this.rerollModuleShop(true);
-              else this.renderShop();
               return;
             }
             this.gears -= offer.price;
@@ -8213,6 +8964,10 @@ export class GameScene extends Phaser.Scene {
           this, cx, y + cardH + 26, 136, 32, offer.locked ? '已锁定' : '锁定',
           offer.locked ? 'warning' : 'secondary',
           () => {
+            if (this.coopRole === 'guest') {
+              coopNet.sendAction({ type: 'module_lock', reqId: this.nextGuestReqId(), slot: i });
+              return;
+            }
             offer.locked = !offer.locked;
             this.renderShop();
           },
@@ -8826,6 +9581,82 @@ export class GameScene extends Phaser.Scene {
             });
           }
         }
+        if (gs.orbitals && gs.orbitals.length > 0) {
+          for (const os of gs.orbitals) {
+            g.fillStyle(0xfbbf24, 0.10 + os.p * 0.2);
+            g.fillCircle(os.x, os.y, os.r);
+            g.lineStyle(2.4, 0xfef08a, 0.85);
+            g.strokeCircle(os.x, os.y, os.r);
+            g.lineStyle(2.0, 0xfbbf24, 0.95);
+            g.strokeCircle(os.x, os.y, Math.max(8, os.r * (1 - os.p * 0.88)));
+            g.lineStyle(1.6, 0xffffff, 0.7);
+            g.lineBetween(os.x - 10, os.y, os.x + 10, os.y);
+            g.lineBetween(os.x, os.y - 10, os.x, os.y + 10);
+          }
+        }
+        if (gs.popcorns && gs.popcorns.length > 0) {
+          for (const gp of gs.popcorns) {
+            const gy = gp.y + Math.sin(this.animT * 7 + gp.x) * 3;
+            g.fillStyle(0xfacc15, 0.3);
+            g.fillCircle(gp.x, gy, 14);
+            g.fillStyle(0xfef08a, 1);
+            g.lineStyle(2.0, 0xd97706, 1);
+            g.fillCircle(gp.x - 4, gy, 5);
+            g.fillCircle(gp.x + 4, gy, 5);
+            g.fillCircle(gp.x, gy - 4, 5);
+            g.fillStyle(0xf59e0b, 1);
+            g.fillCircle(gp.x, gy, 4);
+          }
+        }
+        if (gs.frostTrails && gs.frostTrails.length > 0) {
+          for (const tr of gs.frostTrails) {
+            g.fillStyle(0x7dd3fc, 0.22 * tr.a);
+            g.fillCircle(tr.x, tr.y, tr.r);
+            g.lineStyle(1.8, 0xe0f2fe, 0.38 * tr.a);
+            g.strokeCircle(tr.x, tr.y, tr.r);
+          }
+        }
+        if (gs.blackHoles && gs.blackHoles.length > 0) {
+          for (const bh of gs.blackHoles) {
+            g.fillStyle(bh.an ? 0x312e81 : 0x311b92, 0.35 + bh.p * 0.25);
+            g.fillCircle(bh.x, bh.y, bh.r * 0.48);
+            g.lineStyle(2.6, bh.an ? 0x818cf8 : 0xc084fc, 0.65);
+            g.strokeCircle(bh.x, bh.y, bh.r * (0.95 - bh.p * 0.55));
+            g.fillStyle(0x090418, 0.92);
+            g.lineStyle(2.2, bh.an ? 0xa5b4fc : 0xffd54f, 0.9);
+            const coreR = (bh.an ? 12 : 18) + Math.sin(this.animT * 14) * 3;
+            g.fillCircle(bh.x, bh.y, coreR);
+            g.strokeCircle(bh.x, bh.y, coreR);
+          }
+        }
+        if (gs.decoys && gs.decoys.length > 0) {
+          for (const dc of gs.decoys) {
+            g.fillStyle(0x6b21a8, 0.45);
+            g.lineStyle(2.0, 0xc084fc, 0.85);
+            g.fillRoundedRect(dc.x - 18, dc.y - 20, 36, 40, 16);
+            g.strokeRoundedRect(dc.x - 18, dc.y - 20, 36, 40, 16);
+            g.fillStyle(0xe879f9, 1);
+            g.fillCircle(dc.x - 6, dc.y - 4, 3);
+            g.fillCircle(dc.x + 6, dc.y - 4, 3);
+          }
+        }
+        if (gs.turrets && gs.turrets.length > 0) {
+          for (const tr of gs.turrets) {
+            const fade = Math.min(1, tr.r / 0.14);
+            g.fillStyle(0x0f172a, 0.92 * fade);
+            g.lineStyle(2.4, 0xf97316, 0.95 * fade);
+            g.fillCircle(tr.x, tr.y, 17);
+            g.strokeCircle(tr.x, tr.y, 17);
+            g.lineStyle(5, 0x38bdf8, 0.95 * fade);
+            g.lineBetween(tr.x, tr.y, tr.x + Math.cos(tr.a) * 22, tr.y + Math.sin(tr.a) * 22);
+            g.fillStyle(0xfef08a, fade);
+            g.fillCircle(tr.x, tr.y, 5.5);
+            g.lineStyle(2.2, 0x38bdf8, 0.65 * fade);
+            g.beginPath();
+            g.arc(tr.x, tr.y, 22, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, tr.r), false);
+            g.strokePath();
+          }
+        }
         this.guestWeaponDrawSys.drawBulletsAndFx(g);
         for (const eb of gs.eBullets) {
           const bx = eb.x + (eb.vx ?? 0) * exDt;
@@ -8842,6 +9673,34 @@ export class GameScene extends Phaser.Scene {
             px, py, p.facing ?? 1, p.walkPhase ?? 0, p.hurtFlash ?? 0,
             p.hp, p.maxHp, p.shield, p.maxShield, p.downed, p.reviveProgress
           );
+          if (!p.downed && p.scrapCount && p.scrapCount > 0) {
+            const mCfg = HERO_PASSIVE_CONFIG.magnet_miner;
+            const powered = Boolean(p.scrapPow);
+            for (let i = 0; i < p.scrapCount; i++) {
+              const a = this.animT * (powered ? 5.6 : 3.2) + (Math.PI * 2 * i) / p.scrapCount;
+              const sx = px + Math.cos(a) * mCfg.scrapOrbitRadius;
+              const sy = py + Math.sin(a) * mCfg.scrapOrbitRadius;
+              if (powered) {
+                g.fillStyle(0xc084fc, 0.35);
+                g.fillCircle(sx, sy, 14);
+              }
+              g.fillStyle(powered ? 0xfef08a : 0xd1d5db, 1);
+              g.lineStyle(2.0, powered ? 0x9333ea : 0x374151, 1);
+              g.fillRect(sx - 7, sy - 7, 14, 14);
+              g.strokeRect(sx - 7, sy - 7, 14, 14);
+            }
+          }
+          if (!p.downed && p.bubbleCount && p.bubbleCount > 0) {
+            for (let i = 0; i < p.bubbleCount; i++) {
+              const a = this.animT * 2.4 + (Math.PI * 2 * i) / p.bubbleCount;
+              const bx = px + Math.cos(a) * 34;
+              const by = py + Math.sin(a) * 34;
+              g.fillStyle(0x7dd3fc, 0.38);
+              g.lineStyle(1.8, 0xe0f2fe, 0.9);
+              g.fillCircle(bx, by, 7.5);
+              g.strokeCircle(bx, by, 7.5);
+            }
+          }
           if (p.weapons && p.weapons.length > 0 && !p.downed) {
             const ox = isSelf ? (this.player.x - p.x) : 0;
             const oy = isSelf ? (this.player.y - p.y) : 0;
@@ -8997,6 +9856,34 @@ export class GameScene extends Phaser.Scene {
             rp.x, rp.y, rp.facing, rp.walkPhase, rp.hurtFlash,
             rp.hp, rp.maxHp, rp.shield, rp.maxShield, rp.downed, rp.reviveProgress
           );
+          if (!rp.downed && rp.characterId === 'magnet_miner' && rp.magnetScrapCount > 0) {
+            const mCfg = HERO_PASSIVE_CONFIG.magnet_miner;
+            const powered = rp.magnetVortexTimer > 0;
+            for (let i = 0; i < rp.magnetScrapCount; i++) {
+              const a = this.animT * (powered ? 5.6 : 3.2) + (Math.PI * 2 * i) / rp.magnetScrapCount;
+              const sx = rp.x + Math.cos(a) * mCfg.scrapOrbitRadius;
+              const sy = rp.y + Math.sin(a) * mCfg.scrapOrbitRadius;
+              if (powered) {
+                g.fillStyle(0xc084fc, 0.35);
+                g.fillCircle(sx, sy, 14);
+              }
+              g.fillStyle(powered ? 0xfef08a : 0xd1d5db, 1);
+              g.lineStyle(2.0, powered ? 0x9333ea : 0x374151, 1);
+              g.fillRect(sx - 7, sy - 7, 14, 14);
+              g.strokeRect(sx - 7, sy - 7, 14, 14);
+            }
+          }
+          if (!rp.downed && rp.characterId === 'bubble_keeper' && rp.bubbleCount > 0) {
+            for (let i = 0; i < rp.bubbleCount; i++) {
+              const a = this.animT * 2.4 + (Math.PI * 2 * i) / rp.bubbleCount;
+              const bx = rp.x + Math.cos(a) * 34;
+              const by = rp.y + Math.sin(a) * 34;
+              g.fillStyle(0x7dd3fc, 0.38);
+              g.lineStyle(1.8, 0xe0f2fe, 0.9);
+              g.fillCircle(bx, by, 7.5);
+              g.strokeCircle(bx, by, 7.5);
+            }
+          }
           if (!rp.downed) {
             rp.weaponSys.drawWeapons(g);
           }

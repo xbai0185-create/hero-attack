@@ -54,14 +54,22 @@ export interface NetSnapshotPlayer {
   nextXp?: number;
   level?: number;
   gears?: number;
+  kills?: number;
   pendingLevelUps?: number;
   levelUpPicks?: NetLevelUpPick[];
   levelUpRerollCost?: number;
   shopOffers?: Array<ShopOffer | null>;
   rerollCost?: number;
+  moduleOffers?: Array<ShopOffer | null>;
+  moduleRerollCost?: number;
   shopReady?: boolean;
   stats?: PlayerStats;
   moduleInventory?: ModuleId[];
+  pickedUpgrades?: Array<{ name: string; desc: string; tier: WeaponTier }>;
+  activeCd?: number;
+  scrapCount?: number;
+  scrapPow?: boolean;
+  bubbleCount?: number;
   downed: boolean;
   reviveProgress: number; // 0..1
   reviveCount?: number;
@@ -225,6 +233,45 @@ export interface NetSnapshotEvent {
   z: NetSnapshotEventZone[];
 }
 
+export interface NetSnapshotTurret {
+  x: number;
+  y: number;
+  a: number;
+  r: number; // 剩余时间比例 0..1
+}
+
+export interface NetSnapshotDecoy {
+  x: number;
+  y: number;
+}
+
+export interface NetSnapshotBlackHole {
+  x: number;
+  y: number;
+  r: number;
+  p: number; // 0..1 进度
+  an?: boolean; // 是否为引力锚枪
+}
+
+export interface NetSnapshotFrostTrail {
+  x: number;
+  y: number;
+  r: number;
+  a: number; // 剩余透明度 0..1
+}
+
+export interface NetSnapshotOrbital {
+  x: number;
+  y: number;
+  r: number;
+  p: number; // 0..1 进度
+}
+
+export interface NetSnapshotPopcorn {
+  x: number;
+  y: number;
+}
+
 export interface NetStatePacket {
   type: 'state';
   roomCode?: string;
@@ -246,6 +293,12 @@ export interface NetStatePacket {
   pBullets?: NetSnapshotBullet[];
   pickups?: NetSnapshotPickup[];
   beacons?: NetSnapshotBeacon[];
+  turrets?: NetSnapshotTurret[];
+  decoys?: NetSnapshotDecoy[];
+  blackHoles?: NetSnapshotBlackHole[];
+  frostTrails?: NetSnapshotFrostTrail[];
+  orbitals?: NetSnapshotOrbital[];
+  popcorns?: NetSnapshotPopcorn[];
   rings?: NetSnapshotRing[];
   beams?: NetSnapshotBeam[];
   slashes?: NetSnapshotSlash[];
@@ -301,10 +354,13 @@ export type NetMessage =
   | { type: 'shop_ready'; id: string; reqId: string; ready: boolean }
   | { type: 'shop_merge'; id: string; reqId: string; slot: number }
   | { type: 'shop_sell'; id: string; reqId: string; slot: number }
-  | { type: 'module_buy'; id: string; reqId: string; moduleId: ModuleId }
+  | { type: 'module_buy'; id: string; reqId: string; slot: number; moduleId?: ModuleId }
+  | { type: 'module_refresh'; id: string; reqId: string }
+  | { type: 'module_lock'; id: string; reqId: string; slot: number }
   | { type: 'module_equip'; id: string; reqId: string; weaponIdx: number; inventoryIdx: number; replaceSlotIdx?: number }
   | { type: 'module_unequip'; id: string; reqId: string; weaponIdx: number; slotIdx: number }
   | { type: 'module_salvage'; id: string; reqId: string; inventoryIdx: number }
+  | { type: 'active_skill'; id: string; reqId: string }
   | { type: 'ping'; t: number }
   | { type: 'pong'; t: number }
   | RemoteInputPacket
@@ -319,10 +375,13 @@ export type GuestActionMessage =
   | { type: 'shop_ready'; reqId: string; ready: boolean }
   | { type: 'shop_merge'; reqId: string; slot: number }
   | { type: 'shop_sell'; reqId: string; slot: number }
-  | { type: 'module_buy'; reqId: string; moduleId: ModuleId }
+  | { type: 'module_buy'; reqId: string; slot: number; moduleId?: ModuleId }
+  | { type: 'module_refresh'; reqId: string }
+  | { type: 'module_lock'; reqId: string; slot: number }
   | { type: 'module_equip'; reqId: string; weaponIdx: number; inventoryIdx: number; replaceSlotIdx?: number }
   | { type: 'module_unequip'; reqId: string; weaponIdx: number; slotIdx: number }
-  | { type: 'module_salvage'; reqId: string; inventoryIdx: number };
+  | { type: 'module_salvage'; reqId: string; inventoryIdx: number }
+  | { type: 'active_skill'; reqId: string };
 
 export const PROTOCOL_VERSION = 2;
 export const MAX_ROOM_PLAYERS = 4;
@@ -447,7 +506,13 @@ function parseNetMessage(raw: unknown): NetMessage | null {
       if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.slot !== 'number') return null;
       return raw as unknown as NetMessage;
     case 'module_buy':
-      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.moduleId !== 'string') return null;
+      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.slot !== 'number') return null;
+      return raw as unknown as NetMessage;
+    case 'module_refresh':
+      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string') return null;
+      return raw as unknown as NetMessage;
+    case 'module_lock':
+      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.slot !== 'number') return null;
       return raw as unknown as NetMessage;
     case 'module_equip':
       if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.weaponIdx !== 'number' || typeof raw.inventoryIdx !== 'number') return null;
@@ -457,6 +522,9 @@ function parseNetMessage(raw: unknown): NetMessage | null {
       return raw as unknown as NetMessage;
     case 'module_salvage':
       if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string' || typeof raw.inventoryIdx !== 'number') return null;
+      return raw as unknown as NetMessage;
+    case 'active_skill':
+      if (typeof raw.id !== 'string' || typeof raw.reqId !== 'string') return null;
       return raw as unknown as NetMessage;
     case 'ping':
     case 'pong':
