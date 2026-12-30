@@ -492,17 +492,17 @@ export class GameScene extends Phaser.Scene {
       this.fxSpritePool?.destroy();
     });
 
-    this.bgG = this.add.graphics();
+    this.bgG = this.add.graphics().setDepth(-10);
     this.sectorLabel = this.add.text(0, 0, 'SEC-01 // CORE', {
       fontFamily: UI_THEME.font,
       fontSize: '20px',
       fontStyle: 'bold',
       color: '#d4d4d8',
       letterSpacing: 4
-    }).setOrigin(0.5).setAlpha(0.38);
-    this.worldG = this.add.graphics();
-    this.entitySpritePool = new SpritePool(this, -1);
-    this.fxSpritePool = new SpritePool(this, 1);
+    }).setOrigin(0.5).setAlpha(0.38).setDepth(-9);
+    this.worldG = this.add.graphics().setDepth(1);
+    this.entitySpritePool = new SpritePool(this, 0);
+    this.fxSpritePool = new SpritePool(this, 2);
     this.uiG = this.add.graphics().setDepth(20);
     this.joystickG = this.add.graphics().setDepth(25);
 
