@@ -12,11 +12,93 @@ export type WeaponId =
   | 'tesla_coil'
   | 'frost_nova'
   | 'laser'
-  | 'fire_orb'
-  | 'frost_shard'
-  | 'storm_bolt'
-  | 'terra_spike';
-export type WeaponTag = '科技' | '雷电' | '震荡' | '爆破' | '穿透' | '极寒';
+  // New Ranged (7)
+  | 'bubble_orb'
+  | 'star_wand'
+  | 'boomerang_disc'
+  | 'ricochet_prism'
+  | 'gravity_anchor'
+  | 'prism_scatter'
+  | 'orbital_beacon'
+  // New Melee (12)
+  | 'shadow_dagger'
+  | 'arcane_book'
+  | 'plasma_blade'
+  | 'thermal_pan'
+  | 'magnet_hammer'
+  | 'spark_whip'
+  | 'shock_drill'
+  | 'buzzsaw_yo'
+  | 'ice_lance_sweep'
+  | 'aegis_tether'
+  | 'flame_nunchaku'
+  | 'void_blink_blade'
+  // New Common Ranged (5)
+  | 'acid_sprayer'
+  | 'meteor_sling'
+  | 'twin_smg'
+  | 'shuriken_fan'
+  | 'sonic_cannon'
+  // New Common Melee (5)
+  | 'spear_thrust'
+  | 'scythe_reap'
+  | 'frost_ring'
+  | 'quake_gauntlet'
+  | 'thunder_fan'
+  // New Common Batch 2 (9: 5 ranged + 4 melee)
+  | 'flare_pistol'
+  | 'rail_needle'
+  | 'frost_dart'
+  | 'spark_orb'
+  | 'vortex_sling'
+  | 'chain_whip'
+  | 'ice_axe'
+  | 'void_sickle'
+  | 'ram_hammer'
+  // ── Hero Exclusive Additions (32 new; +18 converted = 50 exclusive, 5 per hero) ──
+  // tech_genius (+4)
+  | 'micro_pod'
+  | 'holo_lure'
+  | 'mag_chainsaw'
+  | 'sat_cannon'
+  // mystic_doc (+4)
+  | 'time_hourglass'
+  | 'mandala_shield'
+  | 'portal_seal'
+  | 'dim_mirror'
+  // thunder_bean (+3)
+  | 'mjolnir_throw'
+  | 'storm_halberd'
+  | 'cloud_drum'
+  // heavy_cannon (+3)
+  | 'mortar_pack'
+  | 'twin_gatling'
+  | 'siege_shield_gun'
+  // frost_penguin (+3)
+  | 'fish_boomerang'
+  | 'blizzard_cannon'
+  | 'glacier_slide'
+  // bubble_keeper (+4)
+  | 'bubble_gatling'
+  | 'glue_bubble'
+  | 'reflect_bubble'
+  | 'bubble_net'
+  // shadow_trickster (+3)
+  | 'shadow_needle'
+  | 'clone_shuriken'
+  | 'curtain_blade'
+  // magnet_miner (+2)
+  | 'scrap_catapult'
+  | 'polar_disc'
+  // popcorn_chef (+4)
+  | 'butter_flamer'
+  | 'caramel_mixer'
+  | 'popcorn_mortar'
+  | 'griddle_spatula'
+  // star_seer (+2)
+  | 'astro_compass'
+  | 'crescent_staff';
+export type WeaponTag = '科技' | '雷电' | '震荡' | '爆破' | '穿透' | '极寒' | '奥术';
 export type WeaponTier = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
 export type EnemyKind = 'chaser' | 'dasher' | 'tank' | 'shooter' | 'bomber' | 'shielder' | 'boss';
 export type PickupKind = 'gear' | 'heal';
@@ -55,6 +137,16 @@ export interface BossChapterDef {
 
 export type ElementType = 'fire' | 'ice' | 'lightning' | 'earth';
 
+export type ShopTab = 'upgrade' | 'weapons' | 'modules' | 'bag';
+
+export interface HeroCoreUpgradeTier {
+  tier: 1 | 2 | 3;
+  name: string;
+  desc: string;
+  cost: number;
+  stats?: StatDelta;
+}
+
 export interface HeroDef {
   id: string;
   name: string;
@@ -75,6 +167,7 @@ export interface HeroDef {
   weaknessName: string;
   weaknessDesc: string;
   buildHint: string;
+  coreUpgrades?: HeroCoreUpgradeTier[];
   colors: {
     body: number;
     boot: number;
@@ -121,6 +214,12 @@ export interface PlayerStats {
   pickup: number;
   harvesting: number;
   luck: number;
+  /** 全局武器射程百分比修正（如 -12 表示 -12%） */
+  weaponRangePct?: number;
+  /** 近战武器伤害百分比修正（如 -20 表示 -20%） */
+  meleeDmgPct?: number;
+  /** 正护甲减伤收益倍率（默认 1，如 0.8 表示八折） */
+  armorGainMult?: number;
 }
 
 export interface StatDelta {
@@ -141,6 +240,7 @@ export interface StatDelta {
 export interface WeaponDef {
   id: WeaponId;
   name: string;
+  category?: 'melee' | 'ranged';
   tags: WeaponTag[];
   desc: string;
   baseDmg: number;

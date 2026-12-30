@@ -1,6 +1,8 @@
 import * as Phaser from 'phaser';
 import type { EquippedWeapon, ModuleId, WeaponId, WeaponTag, WeaponTier } from '../types/game';
 import { MAX_WEAPON_TIER, MAX_WEAPONS, PHASE1_CONFIG, TIER_COLORS, WEAPON_DEFS } from '../utils/constants';
+import { BAKED_TEX } from '../utils/bakedTextures';
+import type { SpritePool } from '../utils/spritePool';
 import { getEquipBlockReason, getModuleSalvageValue, MAX_MODULE_SLOTS } from '../utils/modules';
 
 export interface PlayerBullet {
@@ -26,6 +28,16 @@ export interface PlayerBullet {
   isOverloaded?: boolean;
   weaponRef?: EquippedWeapon;
   weaponTier?: number;
+  /** 30武器扩展：回旋 / 弹跳棱镜 / 吞弹泡泡 / 弧线星屑 / 命中附加状态 */
+  boomerang?: boolean;
+  boomerangReturning?: boolean;
+  bouncesLeft?: number;
+  bounceDmgMult?: number;
+  swallowBullets?: number;
+  curveRate?: number;
+  burnDps?: number;
+  slowSec?: number;
+  shockSec?: number;
 }
 
 export interface Particle {
@@ -37,6 +49,10 @@ export interface Particle {
   color: number;
   life: number;
   maxLife: number;
+  shape?: 'circle' | 'spark' | 'ring' | 'star';
+  drag?: number;
+  grow?: number;
+  angle?: number;
 }
 
 export interface LightningFx {
@@ -105,7 +121,8 @@ export class WeaponSystem {
       '震荡': 0,
       '爆破': 0,
       '穿透': 0,
-      '极寒': 0
+      '极寒': 0,
+      '奥术': 0
     };
     for (const w of this.equipped) {
       for (const t of WEAPON_DEFS[w.defId].tags) {
@@ -115,26 +132,18 @@ export class WeaponSystem {
     return counts;
   }
 
-  public canBuy(defId: WeaponId, tier: WeaponTier): boolean {
+  public canBuy(defId: WeaponId, tier: WeaponTier, maxMergeTier: WeaponTier = MAX_WEAPON_TIER): boolean {
     if (this.equipped.length < MAX_WEAPONS) return true;
-    return tier < MAX_WEAPON_TIER && this.equipped.some(w => w.defId === defId && w.tier === tier);
+    return tier < Math.min(MAX_WEAPON_TIER, maxMergeTier) && this.equipped.some(w => w.defId === defId && w.tier === tier);
   }
 
-  public addWeapon(defId: WeaponId, tier: WeaponTier): 'merged' | 'added' | 'full' {
-    if (tier < MAX_WEAPON_TIER) {
+  public addWeapon(defId: WeaponId, tier: WeaponTier, maxMergeTier: WeaponTier = MAX_WEAPON_TIER): 'merged' | 'added' | 'full' {
+    const mergeCap = Math.min(MAX_WEAPON_TIER, maxMergeTier);
+    if (tier < mergeCap) {
       const idx = this.equipped.findIndex(w => w.defId === defId && w.tier === tier);
       if (idx !== -1) {
-        const nextTier = Math.min(MAX_WEAPON_TIER, tier + 1) as WeaponTier;
-        this.equipped[idx].tier = nextTier;
-        // 连锁升星检查
-        if (nextTier < MAX_WEAPON_TIER) {
-          const idx2 = this.equipped.findIndex((w, j) => j !== idx && w.defId === defId && w.tier === nextTier);
-          if (idx2 !== -1) {
-            this.equipped.splice(idx2, 1);
-            const target = this.equipped.find(w => w.defId === defId && w.tier === nextTier);
-            if (target) target.tier = Math.min(MAX_WEAPON_TIER, nextTier + 1) as WeaponTier;
-          }
-        }
+        // 单次购买最多合成 1 阶，取消自动连锁跳阶
+        this.equipped[idx].tier = Math.min(mergeCap, tier + 1) as WeaponTier;
         return 'merged';
       }
     }
@@ -143,19 +152,21 @@ export class WeaponSystem {
     return 'added';
   }
 
-  public canMergeAt(index: number): boolean {
+  public canMergeAt(index: number, maxMergeTier: WeaponTier = MAX_WEAPON_TIER): boolean {
     const w = this.equipped[index];
-    if (!w || w.tier >= MAX_WEAPON_TIER) return false;
+    const mergeCap = Math.min(MAX_WEAPON_TIER, maxMergeTier);
+    if (!w || w.tier >= mergeCap) return false;
     return this.equipped.some((other, j) => j !== index && other.defId === w.defId && other.tier === w.tier);
   }
 
-  public mergeAt(index: number): boolean {
+  public mergeAt(index: number, maxMergeTier: WeaponTier = MAX_WEAPON_TIER): boolean {
     const w = this.equipped[index];
-    if (!w || w.tier >= MAX_WEAPON_TIER) return false;
+    const mergeCap = Math.min(MAX_WEAPON_TIER, maxMergeTier);
+    if (!w || w.tier >= mergeCap) return false;
     const otherIdx = this.equipped.findIndex((other, j) => j !== index && other.defId === w.defId && other.tier === w.tier);
     if (otherIdx === -1) return false;
     const other = this.equipped[otherIdx];
-    w.tier = Math.min(MAX_WEAPON_TIER, w.tier + 1) as WeaponTier;
+    w.tier = Math.min(mergeCap, w.tier + 1) as WeaponTier;
     // 合并时保留主武器模块，副武器多余模块自动退回模块库避免丢失
     const otherMods = other.modules ?? [];
     if (!w.modules) w.modules = [];
@@ -174,7 +185,7 @@ export class WeaponSystem {
     const w = this.equipped[index];
     if (!w) return 0;
     const def = WEAPON_DEFS[w.defId];
-    return Math.max(4, Math.floor(def.basePrice * Math.pow(1.65, w.tier - 1) * 0.5));
+    return Math.max(4, Math.floor(def.basePrice * Math.pow(1.45, w.tier - 1) * 0.45));
   }
 
   public sellAt(index: number): number {
@@ -241,16 +252,81 @@ export class WeaponSystem {
     const actualCount = Math.min(count, budget);
     for (let i = 0; i < actualCount; i++) {
       const a = dirAngle === null ? Math.random() * Math.PI * 2 : dirAngle + (Math.random() - 0.5) * spread;
-      const sp = (0.45 + Math.random() * 0.85) * speed;
-      const life = 0.2 + Math.random() * 0.24;
+      const sp = (0.45 + Math.random() * 0.95) * speed;
+      const life = 0.22 + Math.random() * 0.28;
+      const roll = Math.random();
+      const shape: Particle['shape'] = roll < 0.42 ? 'spark' : (roll < 0.58 ? 'star' : 'circle');
       this.particles.push({
         x, y,
         vx: Math.cos(a) * sp,
         vy: Math.sin(a) * sp,
-        r: 2.8 + Math.random() * 4,
-        color,
+        r: shape === 'star' ? (3.5 + Math.random() * 4) : (2.6 + Math.random() * 4.2),
+        color: i % 5 === 0 ? 0xffffff : color,
         life,
-        maxLife: life
+        maxLife: life,
+        shape,
+        drag: shape === 'spark' ? 4.2 : 2.8,
+        angle: a
+      });
+    }
+  }
+
+  public spawnShockwave(x: number, y: number, color: number, maxRadius = 64, life = 0.24): void {
+    if (this.particles.length >= PHASE1_CONFIG.caps.maxParticles) return;
+    this.particles.push({
+      x, y,
+      vx: 0, vy: 0,
+      r: Math.max(6, maxRadius * 0.22),
+      color,
+      life,
+      maxLife: life,
+      shape: 'ring',
+      grow: maxRadius * 0.78 / Math.max(0.05, life)
+    });
+  }
+
+  public spawnMuzzleFlash(x: number, y: number, angle: number, color: number, size = 14): void {
+    const budget = PHASE1_CONFIG.caps.maxParticles - this.particles.length;
+    if (budget <= 0) return;
+    // 主星芒闪光
+    this.particles.push({
+      x, y,
+      vx: Math.cos(angle) * 28,
+      vy: Math.sin(angle) * 28,
+      r: size * 0.72,
+      color: 0xffffff,
+      life: 0.09,
+      maxLife: 0.09,
+      shape: 'star',
+      angle
+    });
+    if (budget >= 2) {
+      this.particles.push({
+        x, y,
+        vx: 0, vy: 0,
+        r: size * 0.35,
+        color,
+        life: 0.13,
+        maxLife: 0.13,
+        shape: 'ring',
+        grow: size * 9.5
+      });
+    }
+    const sparkCount = Math.min(3, Math.max(0, budget - 2));
+    for (let i = 0; i < sparkCount; i++) {
+      const a = angle + (Math.random() - 0.5) * 0.9;
+      const sp = 160 + Math.random() * 140;
+      this.particles.push({
+        x, y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        r: 2.6 + Math.random() * 2.2,
+        color,
+        life: 0.14 + Math.random() * 0.08,
+        maxLife: 0.22,
+        shape: 'spark',
+        drag: 6,
+        angle: a
       });
     }
   }
@@ -259,6 +335,14 @@ export class WeaponSystem {
     for (const p of this.particles) {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
+      if (p.drag) {
+        const damp = Math.max(0, 1 - p.drag * dt);
+        p.vx *= damp;
+        p.vy *= damp;
+      }
+      if (p.grow) {
+        p.r += p.grow * dt;
+      }
       p.life -= dt;
     }
     this.particles = this.particles.filter(p => p.life > 0);
@@ -278,36 +362,133 @@ export class WeaponSystem {
     for (const w of this.equipped) {
       const kx = Math.cos(w.angle) * (-w.kick * 9.8);
       const ky = Math.sin(w.angle) * (-w.kick * 9.8);
-      drawWeaponShape(g, w.defId, w.x + kx, w.y + ky, w.angle, 1.35, TIER_COLORS[w.tier], t, w.kick);
+      const wx = w.x + kx;
+      const wy = w.y + ky;
+      const def = WEAPON_DEFS[w.defId];
+      // 武器环境光晕 + 开火/挥砍瞬间的后坐力爆闪
+      const haloR = (w.tier >= 3 ? 20 : 15) + w.kick * 16 + Math.sin(t * 5 + wx * 0.03) * 2;
+      g.fillStyle(def.color, 0.1 + w.kick * 0.28);
+      g.fillCircle(wx, wy, haloR);
+      if (w.kick > 0.12) {
+        g.fillStyle(0xffffff, w.kick * 0.35);
+        g.fillCircle(wx + Math.cos(w.angle) * 14, wy + Math.sin(w.angle) * 14, 11 * w.kick);
+      }
+      drawWeaponShape(g, w.defId, wx, wy, w.angle, 1.35, TIER_COLORS[w.tier], t, w.kick);
     }
   }
 
-  public drawBulletsAndFx(g: Phaser.GameObjects.Graphics): void {
-    // 聚焦镭射光束（外层柔光 + 中层彩色 + 白炽内芯）
+  public drawBulletsAndFx(
+    g: Phaser.GameObjects.Graphics,
+    fxPool?: SpritePool,
+    viewX = 0,
+    viewY = 0,
+    viewW = 1280,
+    viewH = 720
+  ): void {
+    const useCull = Boolean(fxPool);
+    const vLeft = viewX - 120;
+    const vRight = viewX + viewW + 120;
+    const vTop = viewY - 120;
+    const vBottom = viewY + viewH + 120;
+    const nowT = performance.now() * 0.001;
+    const drawStar4 = (cx: number, cy: number, outerR: number, innerR: number, rot: number, color: number, alpha: number): void => {
+      g.fillStyle(color, alpha);
+      g.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const rr = i % 2 === 0 ? outerR : innerR;
+        const aa = rot + (i * Math.PI) / 4;
+        const sx = cx + Math.cos(aa) * rr;
+        const sy = cy + Math.sin(aa) * rr;
+        if (i === 0) g.moveTo(sx, sy);
+        else g.lineTo(sx, sy);
+      }
+      g.closePath();
+      g.fillPath();
+    };
+
+    // 聚焦镭射 / 轨道炮光束（宽外层光晕 + 脉动中层 + 白炽内芯 + 炮口星芒 + 末端冲击环）
     for (const b of this.beams) {
       const a = Math.max(0, b.life / b.maxLife);
-      g.lineStyle(b.width * 2.4 * a, b.color, a * 0.28);
+      const pulse = 0.88 + Math.sin(nowT * 52 + b.x1 * 0.05) * 0.16;
+      const dx = b.x2 - b.x1;
+      const dy = b.y2 - b.y1;
+      const len = Math.hypot(dx, dy) || 1;
+      const ang = Math.atan2(dy, dx);
+      const nx = -dy / len;
+      const ny = dx / len;
+
+      g.lineStyle(b.width * 3.1 * a * pulse, b.color, a * 0.22);
       g.lineBetween(b.x1, b.y1, b.x2, b.y2);
-      g.lineStyle(b.width * 1.2 * a, b.color, a * 0.85);
+      g.lineStyle(b.width * 1.45 * a * pulse, b.color, a * 0.88);
       g.lineBetween(b.x1, b.y1, b.x2, b.y2);
-      g.lineStyle(Math.max(1.5, b.width * 0.48 * a), 0xffffff, a);
+      g.lineStyle(Math.max(1.8, b.width * 0.52 * a), 0xffffff, a);
       g.lineBetween(b.x1, b.y1, b.x2, b.y2);
+
+      // 沿光束缠绕的螺旋能量丝
+      g.lineStyle(Math.max(1.2, b.width * 0.24 * a), 0xe0f2fe, a * 0.72);
+      g.beginPath();
+      const segs = 10;
+      for (let i = 0; i <= segs; i++) {
+        const u = i / segs;
+        const amp = Math.sin(u * Math.PI) * b.width * 0.85 * a;
+        const wave = Math.sin(u * 14 - nowT * 28) * amp;
+        const wx = b.x1 + dx * u + nx * wave;
+        const wy = b.y1 + dy * u + ny * wave;
+        if (i === 0) g.moveTo(wx, wy);
+        else g.lineTo(wx, wy);
+      }
+      g.strokePath();
+
+      // 炮口星芒 + 末端冲击波
       g.fillStyle(b.color, a * 0.45);
-      g.fillCircle(b.x1, b.y1, b.width * 1.25 * a);
-      g.fillStyle(0xffffff, a * 0.9);
-      g.fillCircle(b.x1, b.y1, b.width * 0.5 * a);
+      g.fillCircle(b.x1, b.y1, b.width * 1.7 * a);
+      drawStar4(b.x1, b.y1, b.width * 2.1 * a, b.width * 0.5 * a, ang + nowT * 6, 0xffffff, a * 0.95);
+
+      g.lineStyle(Math.max(1.5, 3 * a), b.color, a * 0.75);
+      g.strokeCircle(b.x2, b.y2, b.width * (1.2 + (1 - a) * 2.2));
+      drawStar4(b.x2, b.y2, b.width * 1.9 * a, b.width * 0.45 * a, -nowT * 8, 0xffffff, a * 0.9);
     }
 
-    // 近战冲击波
+    // 近战新月斩击（外层彩光 + 中层刃弧 + 内层白炽锋芒 + 拖影副弧 + 刀光星芒）
     for (const s of this.slashes) {
       const a = Math.max(0, s.life / s.maxLife);
-      g.lineStyle(12 * a, s.color, a * 0.85);
+      const ease = 1 - a;
+      const rMain = s.range * (0.62 + ease * 0.22);
+      const startA = s.angle - 0.98;
+      const endA = s.angle + 0.98;
+
+      // 宽柔光外弧
+      g.lineStyle(22 * a, s.color, a * 0.26);
       g.beginPath();
-      g.arc(s.x, s.y, s.range * 0.65, s.angle - 0.85, s.angle + 0.85, false);
+      g.arc(s.x, s.y, rMain, startA - 0.08, endA + 0.08, false);
       g.strokePath();
+
+      // 主彩色刃弧
+      g.lineStyle(11.5 * a, s.color, a * 0.9);
+      g.beginPath();
+      g.arc(s.x, s.y, rMain, startA, endA, false);
+      g.strokePath();
+
+      // 白炽锋芒内刃
+      g.lineStyle(Math.max(1.8, 4.2 * a), 0xffffff, a * 0.98);
+      g.beginPath();
+      g.arc(s.x, s.y, rMain + 2, startA + 0.14, endA - 0.14, false);
+      g.strokePath();
+
+      // 拖影副弧（增加速度感与层次）
+      g.lineStyle(4.5 * a, s.color, a * 0.45);
+      g.beginPath();
+      g.arc(s.x, s.y, Math.max(8, rMain - 13), startA + 0.18, endA - 0.18, false);
+      g.strokePath();
+
+      // 斩击尖端高光星芒
+      const tipA = s.angle + (ease - 0.5) * 1.4;
+      const tx = s.x + Math.cos(tipA) * rMain;
+      const ty = s.y + Math.sin(tipA) * rMain;
+      drawStar4(tx, ty, 11 * a, 2.8 * a, tipA, 0xffffff, a * 0.95);
     }
 
-    // 闪电链（外层琥珀辉光 + 3 段锯齿亮芯，连锁传导清晰可读）
+    // 闪电链（5段锯齿主电弧 + 外层琥珀辉光 + 白炽电芯 + 分叉副电弧 + 首尾电环）
     for (const l of this.lightnings) {
       const alpha = Math.max(0, l.life / 0.16);
       const dx = l.x2 - l.x1;
@@ -315,61 +496,75 @@ export class WeaponSystem {
       const len = Math.hypot(dx, dy) || 1;
       const nx = -dy / len;
       const ny = dx / len;
-      const j1 = (Math.random() - 0.5) * 20;
-      const j2 = (Math.random() - 0.5) * 20;
-      const p1x = l.x1 + dx * 0.33 + nx * j1;
-      const p1y = l.y1 + dy * 0.33 + ny * j1;
-      const p2x = l.x1 + dx * 0.66 + nx * j2;
-      const p2y = l.y1 + dy * 0.66 + ny * j2;
+      const pts: [number, number][] = [[l.x1, l.y1]];
+      const segs = 5;
+      for (let i = 1; i < segs; i++) {
+        const u = i / segs;
+        const jitter = (Math.random() - 0.5) * 26;
+        pts.push([l.x1 + dx * u + nx * jitter, l.y1 + dy * u + ny * jitter]);
+      }
+      pts.push([l.x2, l.y2]);
 
-      g.lineStyle(7, 0xfacc15, alpha * 0.32);
+      const tracePts = (width: number, color: number, a: number): void => {
+        g.lineStyle(width, color, a);
+        g.beginPath();
+        g.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+        g.strokePath();
+      };
+      tracePts(10, 0xfacc15, alpha * 0.25);
+      tracePts(4.4, 0xfde047, alpha * 0.95);
+      tracePts(1.8, 0xffffff, alpha);
+
+      // 分叉副电弧（从中间节点分出）
+      const mid = pts[Math.floor(pts.length / 2)];
+      const branchAng = Math.atan2(dy, dx) + (Math.random() > 0.5 ? 0.65 : -0.65);
+      const branchLen = Math.min(48, len * 0.34);
+      const bx1 = mid[0] + Math.cos(branchAng) * branchLen * 0.55 + (Math.random() - 0.5) * 10;
+      const by1 = mid[1] + Math.sin(branchAng) * branchLen * 0.55 + (Math.random() - 0.5) * 10;
+      const bx2 = mid[0] + Math.cos(branchAng) * branchLen;
+      const by2 = mid[1] + Math.sin(branchAng) * branchLen;
+      g.lineStyle(2.2, 0xfef08a, alpha * 0.72);
       g.beginPath();
-      g.moveTo(l.x1, l.y1);
-      g.lineTo(p1x, p1y);
-      g.lineTo(p2x, p2y);
-      g.lineTo(l.x2, l.y2);
+      g.moveTo(mid[0], mid[1]);
+      g.lineTo(bx1, by1);
+      g.lineTo(bx2, by2);
       g.strokePath();
 
-      g.lineStyle(3.2, 0xfde047, alpha);
-      g.beginPath();
-      g.moveTo(l.x1, l.y1);
-      g.lineTo(p1x, p1y);
-      g.lineTo(p2x, p2y);
-      g.lineTo(l.x2, l.y2);
-      g.strokePath();
-
-      g.lineStyle(1.4, 0xffffff, alpha);
-      g.beginPath();
-      g.moveTo(l.x1, l.y1);
-      g.lineTo(p1x, p1y);
-      g.lineTo(p2x, p2y);
-      g.lineTo(l.x2, l.y2);
-      g.strokePath();
-
-      g.fillStyle(0xfef08a, alpha * 0.9);
-      g.fillCircle(l.x2, l.y2, 5.5 * alpha);
+      // 起点与命中点电爆光环
+      g.fillStyle(0xfef08a, alpha * 0.85);
+      g.fillCircle(l.x2, l.y2, 7 * alpha);
+      g.lineStyle(2 * alpha, 0xfde047, alpha * 0.7);
+      g.strokeCircle(l.x2, l.y2, 13 * (1 - alpha * 0.4));
+      drawStar4(l.x2, l.y2, 10 * alpha, 2.5 * alpha, nowT * 10, 0xffffff, alpha);
     }
 
-    // 玩家子弹（追踪微导弹绘制为真实带尾焰的锥形导弹实体）
-    const nowT = performance.now() * 0.001;
+    // 玩家子弹（动态彗星拖尾 + 武器系专属矢量造型 + 暴击金芒）
     for (const b of this.bullets) {
+      if (useCull && (b.x < vLeft || b.x > vRight || b.y < vTop || b.y > vBottom)) continue;
+      const ang = Math.atan2(b.vy, b.vx);
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const nx = -sa;
+      const ny = ca;
+      const spd = Math.hypot(b.vx, b.vy);
+      const trailLen = Math.min(34, Math.max(10, spd * 0.052));
+
       if (b.defId === 'missile') {
-        const ang = Math.atan2(b.vy, b.vx);
-        const ca = Math.cos(ang);
-        const sa = Math.sin(ang);
-        const nx = -sa;
-        const ny = ca;
-        const sc = b.isCluster ? 0.78 : (b.isOverloaded ? 1.22 : 1);
+        const sc = b.isCluster ? 0.78 : (b.isOverloaded ? 1.24 : 1);
         const flicker = 0.85 + Math.sin(nowT * 45 + b.x * 0.1) * 0.25;
         const mpt = (fwd: number, side = 0): [number, number] => [
           b.x + ca * (fwd * sc) + nx * (side * sc),
           b.y + sa * (fwd * sc) + ny * (side * sc)
         ];
+        // 长烟光尾迹
+        g.lineStyle(5.5 * sc, b.isOverloaded ? 0xc084fc : 0xfb923c, 0.24);
+        g.lineBetween(b.x - ca * 8 * sc, b.y - sa * 8 * sc, b.x - ca * 32 * sc, b.y - sa * 32 * sc);
         // 尾焰（外层橙光 + 内层亮黄）
-        g.fillStyle(b.isOverloaded ? 0xc084fc : 0xf97316, 0.75);
-        g.fillTriangle(...mpt(-5, -3.2), ...mpt(-5, 3.2), ...mpt(-16 * flicker, 0));
-        g.fillStyle(0xfef08a, 0.92);
-        g.fillTriangle(...mpt(-5, -1.6), ...mpt(-5, 1.6), ...mpt(-10.5 * flicker, 0));
+        g.fillStyle(b.isOverloaded ? 0xc084fc : 0xf97316, 0.82);
+        g.fillTriangle(...mpt(-5, -3.5), ...mpt(-5, 3.5), ...mpt(-18 * flicker, 0));
+        g.fillStyle(0xfef08a, 0.95);
+        g.fillTriangle(...mpt(-5, -1.7), ...mpt(-5, 1.7), ...mpt(-11.5 * flicker, 0));
         // 尾翼
         g.fillStyle(0x475569, 1);
         g.fillTriangle(...mpt(-5.5, -2.5), ...mpt(-2, -2.5), ...mpt(-6.5, -5.2));
@@ -380,24 +575,134 @@ export class WeaponSystem {
         // 彩色导引头鼻锥
         g.fillStyle(b.isOverloaded ? 0xc084fc : b.color, 1);
         g.fillTriangle(...mpt(10, 0), ...mpt(3.5, -2.4), ...mpt(3.5, 2.4));
-        // 导引头高光点
         g.fillStyle(0xffffff, 0.95);
-        g.fillCircle(...mpt(8.2, 0), 1.3 * sc);
+        g.fillCircle(...mpt(8.2, 0), 1.4 * sc);
         continue;
       }
-      g.fillStyle(b.color, 0.25);
-      g.fillCircle(b.x, b.y, b.r * 1.7);
-      g.fillStyle(b.color, 1);
-      g.fillCircle(b.x, b.y, b.r);
-      g.fillStyle(0xffffff, 1);
-      g.fillCircle(b.x, b.y, b.r * 0.45);
+
+      const id = b.defId;
+      // 通用暴击光晕
+      if (b.isCrit) {
+        g.fillStyle(0xfef08a, 0.28);
+        g.fillCircle(b.x, b.y, b.r * 2.15);
+      }
+
+      // 泡泡系：虹彩半透明气泡 + 月牙高光
+      if (id === 'bubble_orb' || id === 'bubble_gatling' || id === 'glue_bubble' || id === 'reflect_bubble' || id === 'bubble_net') {
+        g.fillStyle(b.color, 0.24);
+        g.fillCircle(b.x, b.y, b.r * 1.45);
+        g.fillStyle(b.color, 0.42);
+        g.fillCircle(b.x, b.y, b.r * 1.08);
+        g.lineStyle(Math.max(1.5, b.r * 0.22), id === 'reflect_bubble' ? 0xf5d0fe : 0xe0f2fe, 0.9);
+        g.strokeCircle(b.x, b.y, b.r * 1.06);
+        g.fillStyle(0xffffff, 0.9);
+        g.fillCircle(b.x - b.r * 0.34, b.y - b.r * 0.34, Math.max(1.4, b.r * 0.28));
+        continue;
+      }
+
+      // 旋转飞镖/锯片/圆盘/回旋鱼系
+      if (id === 'shuriken_fan' || id === 'clone_shuriken' || id === 'buzzsaw_yo' || id === 'polar_disc' || id === 'fish_boomerang' || id === 'vortex_sling') {
+        const spin = nowT * 18 + b.r;
+        g.lineStyle(b.r * 0.9, b.color, 0.24);
+        g.lineBetween(b.x, b.y, b.x - ca * trailLen * 0.9, b.y - sa * trailLen * 0.9);
+        drawStar4(b.x, b.y, b.r * 1.7, b.r * 0.55, spin, b.color, 0.96);
+        drawStar4(b.x, b.y, b.r * 1.0, b.r * 0.3, -spin, 0xffffff, 0.95);
+        continue;
+      }
+
+      // 星穹/奥术/棱镜/沙漏系
+      if (id === 'star_wand' || id === 'crescent_staff' || id === 'astro_compass' || id === 'ricochet_prism' || id === 'arcane_book' || id === 'portal_seal' || id === 'dim_mirror' || id === 'time_hourglass') {
+        g.lineStyle(b.r * 1.05, b.color, 0.28);
+        g.lineBetween(b.x, b.y, b.x - ca * trailLen * 1.1, b.y - sa * trailLen * 1.1);
+        g.lineStyle(Math.max(1.2, b.r * 0.35), 0xffffff, 0.72);
+        g.lineBetween(b.x, b.y, b.x - ca * trailLen * 0.55, b.y - sa * trailLen * 0.55);
+        drawStar4(b.x, b.y, b.r * 1.85, b.r * 0.62, nowT * 8 + b.x * 0.02, b.color, 0.92);
+        drawStar4(b.x, b.y, b.r * 1.05, b.r * 0.34, nowT * 8 + Math.PI / 4, 0xffffff, 0.98);
+        continue;
+      }
+
+      // 爆破/火焰/陨石/焦糖/酸液系
+      if (id === 'grenade' || id === 'mortar_pack' || id === 'popcorn_mortar' || id === 'butter_flamer' || id === 'meteor_sling' || id === 'caramel_mixer' || id === 'acid_sprayer' || id === 'flare_pistol' || id === 'spark_orb') {
+        const flicker = 0.9 + Math.sin(nowT * 36 + b.y * 0.08) * 0.16;
+        g.lineStyle(b.r * 1.5, b.color, 0.26);
+        g.lineBetween(b.x, b.y, b.x - ca * trailLen, b.y - sa * trailLen);
+        g.fillStyle(b.color, 0.35);
+        g.fillCircle(b.x, b.y, b.r * 1.8 * flicker);
+        g.fillStyle(b.color, 1);
+        g.fillCircle(b.x, b.y, b.r * 1.12);
+        g.fillStyle(0xfef08a, 0.95);
+        g.fillCircle(b.x + ca * b.r * 0.18, b.y + sa * b.r * 0.18, b.r * 0.58);
+        g.fillStyle(0xffffff, 0.9);
+        g.fillCircle(b.x + ca * b.r * 0.28, b.y + sa * b.r * 0.28, b.r * 0.26);
+        continue;
+      }
+
+      // 极寒冰晶系
+      if (id === 'frost_nova' || id === 'blizzard_cannon' || id === 'glacier_slide' || id === 'frost_dart') {
+        g.lineStyle(b.r * 1.0, 0x7dd3fc, 0.3);
+        g.lineBetween(b.x, b.y, b.x - ca * trailLen, b.y - sa * trailLen);
+        g.fillStyle(0x38bdf8, 0.95);
+        g.fillTriangle(
+          b.x + ca * b.r * 1.8, b.y + sa * b.r * 1.8,
+          b.x + nx * b.r * 0.85, b.y + ny * b.r * 0.85,
+          b.x - ca * b.r * 1.2, b.y - sa * b.r * 1.2
+        );
+        g.fillTriangle(
+          b.x + ca * b.r * 1.8, b.y + sa * b.r * 1.8,
+          b.x - nx * b.r * 0.85, b.y - ny * b.r * 0.85,
+          b.x - ca * b.r * 1.2, b.y - sa * b.r * 1.2
+        );
+        g.fillStyle(0xffffff, 0.95);
+        g.fillCircle(b.x + ca * b.r * 0.4, b.y + sa * b.r * 0.4, b.r * 0.42);
+        continue;
+      }
+
+      // 科技/雷电/影针/能量弹通用流光弹道
+      g.lineStyle(b.r * 1.25, b.color, 0.26);
+      g.lineBetween(b.x, b.y, b.x - ca * trailLen, b.y - sa * trailLen);
+      g.lineStyle(Math.max(1.2, b.r * 0.48), 0xffffff, 0.72);
+      g.lineBetween(b.x, b.y, b.x - ca * trailLen * 0.52, b.y - sa * trailLen * 0.52);
+
+      if (fxPool) {
+        const sc = (b.r / 6.5) * 0.5;
+        fxPool.draw(BAKED_TEX.bulletGlow, b.x - viewX, b.y - viewY, sc, sc, 1, b.color, ang);
+      } else {
+        g.fillStyle(b.color, 0.3);
+        g.fillCircle(b.x, b.y, b.r * 1.85);
+        g.fillStyle(b.color, 1);
+        g.fillTriangle(
+          b.x + ca * b.r * 1.6, b.y + sa * b.r * 1.6,
+          b.x - ca * b.r * 0.9 + nx * b.r * 0.9, b.y - sa * b.r * 0.9 + ny * b.r * 0.9,
+          b.x - ca * b.r * 0.9 - nx * b.r * 0.9, b.y - sa * b.r * 0.9 - ny * b.r * 0.9
+        );
+        g.fillStyle(0xffffff, 1);
+        g.fillCircle(b.x + ca * b.r * 0.2, b.y + sa * b.r * 0.2, b.r * 0.48);
+      }
     }
 
-    // 粒子
+    // 多形态粒子（圆点 / 拖尾火花 / 扩散光环 / 闪耀星芒）
     for (const p of this.particles) {
+      if (useCull && (p.x < vLeft || p.x > vRight || p.y < vTop || p.y > vBottom)) continue;
       const alpha = Math.max(0, p.life / p.maxLife);
-      g.fillStyle(p.color, alpha);
-      g.fillCircle(p.x, p.y, p.r);
+      if (p.shape === 'ring') {
+        g.lineStyle(Math.max(1.2, 3.8 * alpha), p.color, alpha * 0.85);
+        g.strokeCircle(p.x, p.y, p.r);
+      } else if (p.shape === 'star') {
+        drawStar4(p.x, p.y, p.r * (0.7 + alpha * 0.9), p.r * 0.3 * alpha, p.angle ?? 0, p.color, alpha);
+      } else if (p.shape === 'spark') {
+        const ang = Math.atan2(p.vy, p.vx);
+        const len = Math.max(4, Math.hypot(p.vx, p.vy) * 0.045 * (0.6 + alpha * 0.6));
+        g.lineStyle(Math.max(1.2, p.r * 0.65 * alpha), p.color, alpha);
+        g.lineBetween(p.x, p.y, p.x - Math.cos(ang) * len, p.y - Math.sin(ang) * len);
+      } else if (fxPool) {
+        const sc = (p.r / 5.5) * 0.5;
+        fxPool.draw(BAKED_TEX.particleDot, p.x - viewX, p.y - viewY, sc, sc, alpha, p.color, 0);
+      } else {
+        g.fillStyle(p.color, alpha * 0.35);
+        g.fillCircle(p.x, p.y, p.r * 1.45);
+        g.fillStyle(p.color, alpha);
+        g.fillCircle(p.x, p.y, p.r);
+      }
     }
   }
 }
@@ -947,6 +1252,644 @@ export function drawWeaponShape(
         g.lineStyle(lw(1.8), 0x67e8f9, Math.min(1, kick));
         g.strokeCircle(...pt(18.5, 0), s(4 + (1 - kick) * 7));
       }
+      break;
+    }
+    case 'bubble_orb': {
+      // 幻泡法球：环形托架 + 幻彩大泡泡
+      const [bx, by] = pt(10, 0);
+      g.lineStyle(lw(3.2), 0x475569, 1);
+      g.lineBetween(...pt(-12, 0), ...pt(2, 0));
+      g.fillStyle(0xe879f9, 0.25);
+      g.lineStyle(lw(2.4), tierColor, 1);
+      g.fillCircle(bx, by, s(10.5 + kick * 2.5));
+      g.strokeCircle(bx, by, s(10.5 + kick * 2.5));
+      g.fillStyle(0xffffff, 0.85);
+      g.fillCircle(bx - cos * s(3) - px * s(3), by - sin * s(3) - py * s(3), s(2.8));
+      break;
+    }
+    case 'star_wand': {
+      // 星屑魔杖：纤细金柄 + 四芒星尖
+      g.lineStyle(lw(3.4), 0x7c3aed, 1);
+      g.lineBetween(...pt(-16, 0), ...pt(10, 0));
+      const [sx, sy] = pt(15, 0);
+      g.fillStyle(0xfde047, 1);
+      g.lineStyle(lw(1.8), tierColor, 1);
+      g.fillCircle(sx, sy, s(5.5 + kick * 2));
+      g.lineStyle(lw(2.2), 0xffffff, 0.95);
+      g.lineBetween(...pt(15, -9 - kick * 3), ...pt(15, 9 + kick * 3));
+      g.lineBetween(...pt(6 - kick * 3, 0), ...pt(24 + kick * 3, 0));
+      break;
+    }
+    case 'boomerang_disc': {
+      // 回旋光镖：弯月双翼回旋镖
+      g.fillStyle(0x0f172a, 0.92);
+      g.lineStyle(lw(3), tierColor, 1);
+      g.beginPath();
+      g.arc(wx, wy, s(13), angle - 1.1, angle + 1.1, false);
+      g.strokePath();
+      g.fillStyle(0x2dd4bf, 0.95);
+      g.fillCircle(...pt(13, 0), s(3.2 + kick * 1.5));
+      g.fillCircle(...pt(5, -10.5), s(2.4));
+      g.fillCircle(...pt(5, 10.5), s(2.4));
+      break;
+    }
+    case 'ricochet_prism': {
+      // 弹跳棱镜：悬空折射菱晶
+      g.fillStyle(0xc084fc, 0.45);
+      g.lineStyle(lw(2.4), tierColor, 1);
+      g.beginPath();
+      g.moveTo(...pt(17, 0));
+      g.lineTo(...pt(2, -10));
+      g.lineTo(...pt(-11, 0));
+      g.lineTo(...pt(2, 10));
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      g.fillStyle(0xffffff, 0.95);
+      g.fillCircle(...pt(3, 0), s(3.2 + kick * 1.5));
+      break;
+    }
+    case 'gravity_anchor': {
+      // 引力锚枪：重型铁锚炮口 + 紫蓝引力核
+      g.lineStyle(lw(4), 0x334155, 1);
+      g.lineBetween(...pt(-12, 0), ...pt(14, 0));
+      g.lineStyle(lw(2.8), tierColor, 1);
+      g.lineBetween(...pt(8, -9), ...pt(16, -4));
+      g.lineBetween(...pt(8, 9), ...pt(16, 4));
+      g.fillStyle(0x818cf8, 0.85);
+      g.fillCircle(...pt(14, 0), s(5 + kick * 2.5));
+      break;
+    }
+    case 'prism_scatter': {
+      // 棱镜散弹炮：宽喇叭散射口
+      g.fillStyle(0x1f2937, 0.96);
+      g.lineStyle(lw(2.2), tierColor, 1);
+      g.beginPath();
+      g.moveTo(...pt(-12, -5));
+      g.lineTo(...pt(12, -11));
+      g.lineTo(...pt(12, 11));
+      g.lineTo(...pt(-12, 5));
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      g.fillStyle(0xf472b6, 0.95);
+      g.fillCircle(...pt(11, -5), s(2.4));
+      g.fillCircle(...pt(11, 0), s(2.6));
+      g.fillCircle(...pt(11, 5), s(2.4));
+      break;
+    }
+    case 'orbital_beacon': {
+      // 轨道信标：卫星雷达碟 + 天基信号灯
+      g.fillStyle(0x1e293b, 0.95);
+      g.lineStyle(lw(2.4), tierColor, 1);
+      g.fillCircle(wx, wy, s(9.5));
+      g.strokeCircle(wx, wy, s(9.5));
+      g.lineStyle(lw(2.2), 0xfbbf24, 1);
+      g.lineBetween(...pt(-10, -8), ...pt(10, 8));
+      g.fillStyle(kick > 0.2 ? 0xffffff : 0xfbbf24, 1);
+      g.fillCircle(...pt(0, 0), s(3.8 + kick * 2));
+      break;
+    }
+    case 'shadow_dagger': {
+      // 影刃双匕：交叉弯弧紫刃
+      g.fillStyle(0x1e1b4b, 0.96);
+      g.lineStyle(lw(2.2), tierColor, 1);
+      g.beginPath();
+      g.moveTo(...pt(-8, -4));
+      g.lineTo(...pt(16, -2));
+      g.lineTo(...pt(6, -7.5));
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      g.beginPath();
+      g.moveTo(...pt(-8, 4));
+      g.lineTo(...pt(16, 2));
+      g.lineTo(...pt(6, 7.5));
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      break;
+    }
+    case 'arcane_book': {
+      // 秘法星环书：翻开的魔法书页 + 符文光环
+      g.fillStyle(0x4c1d95, 0.95);
+      g.lineStyle(lw(2.2), tierColor, 1);
+      g.beginPath();
+      g.moveTo(...pt(-9, -11));
+      g.lineTo(...pt(9, -8));
+      g.lineTo(...pt(9, 8));
+      g.lineTo(...pt(-9, 11));
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      g.lineStyle(lw(1.6), 0xfef08a, 0.95);
+      g.lineBetween(...pt(-6, 0), ...pt(7, 0));
+      g.strokeCircle(wx, wy, s(12.5 + kick * 3));
+      break;
+    }
+    case 'plasma_blade': {
+      // 等离子光剑：银白剑柄 + 耀眼青蓝光刃
+      g.lineStyle(lw(5.5), 0x334155, 1);
+      g.lineBetween(...pt(-16, 0), ...pt(-4, 0));
+      g.lineStyle(lw(5.2), 0x06b6d4, 0.55);
+      g.lineBetween(...pt(-4, 0), ...pt(22, 0));
+      g.lineStyle(lw(2.4), 0xffffff, 0.98);
+      g.lineBetween(...pt(-3, 0), ...pt(21, 0));
+      g.lineStyle(lw(3), tierColor, 1);
+      g.lineBetween(...pt(-4, -5.5), ...pt(-4, 5.5));
+      break;
+    }
+    case 'thermal_pan': {
+      // 焦糖平底锅：长柄 + 橙红锅底
+      g.lineStyle(lw(3.8), 0x475569, 1);
+      g.lineBetween(...pt(-16, 0), ...pt(2, 0));
+      const [pxc, pyc] = pt(10, 0);
+      g.fillStyle(0x27272a, 0.98);
+      g.lineStyle(lw(2.6), tierColor, 1);
+      g.fillCircle(pxc, pyc, s(10.5));
+      g.strokeCircle(pxc, pyc, s(10.5));
+      g.fillStyle(0xf97316, 0.55);
+      g.fillCircle(pxc, pyc, s(6 + kick * 2));
+      break;
+    }
+    case 'magnet_hammer': {
+      // 磁力重锤：U型红蓝磁头重锤
+      g.lineStyle(lw(4), 0x475569, 1);
+      g.lineBetween(...pt(-16, 0), ...pt(8, 0));
+      g.fillStyle(0xef4444, 0.95);
+      g.fillRect(pt(6, -11)[0] - s(4), pt(6, -11)[1] - s(4), s(9), s(9));
+      g.fillStyle(0x3b82f6, 0.95);
+      g.fillRect(pt(6, 11)[0] - s(4), pt(6, 11)[1] - s(4), s(9), s(9));
+      g.lineStyle(lw(3.2), tierColor, 1);
+      g.lineBetween(...pt(8, -11), ...pt(8, 11));
+      break;
+    }
+    case 'spark_whip': {
+      // 静电电鞭：波浪闪电鞭
+      g.lineStyle(lw(2.8), tierColor, 1);
+      g.beginPath();
+      g.moveTo(...pt(-14, 0));
+      g.lineTo(...pt(-4, -5));
+      g.lineTo(...pt(6, 5));
+      g.lineTo(...pt(16, -4));
+      g.lineTo(...pt(22, 0));
+      g.strokePath();
+      g.fillStyle(0xffffff, 1);
+      g.fillCircle(...pt(22, 0), s(2.5 + kick * 1.5));
+      break;
+    }
+    case 'shock_drill': {
+      // 震荡矿钻：螺旋锥形钻头
+      g.fillStyle(0x475569, 1);
+      g.lineStyle(lw(2.2), tierColor, 1);
+      g.beginPath();
+      g.moveTo(...pt(-10, -8));
+      g.lineTo(...pt(20, 0));
+      g.lineTo(...pt(-10, 8));
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      g.lineStyle(lw(1.8), 0xfb923c, 0.95);
+      g.lineBetween(...pt(-4, -6), ...pt(-4, 6));
+      g.lineBetween(...pt(4, -4.5), ...pt(4, 4.5));
+      g.lineBetween(...pt(11, -2.5), ...pt(11, 2.5));
+      break;
+    }
+    case 'buzzsaw_yo': {
+      // 链锯滚轮：带齿圆锯片
+      const [sx, sy] = pt(7, 0);
+      g.lineStyle(lw(2.2), 0x475569, 1);
+      g.lineBetween(...pt(-12, 0), ...pt(7, 0));
+      g.fillStyle(0x64748b, 0.95);
+      g.lineStyle(lw(2), tierColor, 1);
+      g.fillCircle(sx, sy, s(10));
+      g.strokeCircle(sx, sy, s(10));
+      const rot = animT * 10;
+      for (let i = 0; i < 6; i++) {
+        const a = rot + (i * Math.PI) / 3;
+        g.fillStyle(0xe2e8f0, 1);
+        g.fillCircle(sx + Math.cos(a) * s(10), sy + Math.sin(a) * s(10), s(2));
+      }
+      g.fillStyle(0x0f172a, 1);
+      g.fillCircle(sx, sy, s(3.2));
+      break;
+    }
+    case 'ice_lance_sweep': {
+      // 极寒地刺：锐利冰矛
+      g.fillStyle(0x38bdf8, 0.9);
+      g.lineStyle(lw(2), 0xe0f2fe, 1);
+      g.beginPath();
+      g.moveTo(...pt(-14, 0));
+      g.lineTo(...pt(2, -6.5));
+      g.lineTo(...pt(22, 0));
+      g.lineTo(...pt(2, 6.5));
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      break;
+    }
+    case 'aegis_tether': {
+      // 磁浮飞盾：菱形冰蓝能量盾
+      g.fillStyle(0x0284c7, 0.72);
+      g.lineStyle(lw(2.6), tierColor, 1);
+      g.beginPath();
+      g.moveTo(...pt(14, 0));
+      g.lineTo(...pt(4, -12));
+      g.lineTo(...pt(-6, 0));
+      g.lineTo(...pt(4, 12));
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      break;
+    }
+    case 'flame_nunchaku': {
+      // 双截火棒：铁链连接的双段燃棒
+      g.lineStyle(lw(4.6), 0xef4444, 1);
+      g.lineBetween(...pt(-14, -4), ...pt(-2, -4));
+      g.lineBetween(...pt(4, 4), ...pt(16, 4));
+      g.lineStyle(lw(1.8), 0xfef08a, 1);
+      g.lineBetween(...pt(-2, -4), ...pt(4, 4));
+      g.fillStyle(0xf97316, 0.9);
+      g.fillCircle(...pt(16, 4), s(3.2 + kick * 1.8));
+      break;
+    }
+    case 'void_blink_blade': {
+      // 空间折跃刃：紫白新月光刃
+      g.fillStyle(0x581c87, 0.92);
+      g.lineStyle(lw(2.6), tierColor, 1);
+      g.beginPath();
+      g.moveTo(...pt(-12, -2));
+      g.lineTo(...pt(19, -5));
+      g.lineTo(...pt(12, 3));
+      g.lineTo(...pt(-10, 4));
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      g.fillStyle(0xf5d0fe, 1);
+      g.fillCircle(...pt(14, -1), s(2.5 + kick * 1.5));
+      break;
+    }
+    case 'acid_sprayer': {
+      // 酸液喷罐：亮绿加压喷罐
+      g.fillStyle(0x3f6212, 0.95);
+      g.lineStyle(lw(2.2), tierColor, 1);
+      g.fillCircle(...pt(-4, 0), s(8.5));
+      g.strokeCircle(...pt(-4, 0), s(8.5));
+      g.lineStyle(lw(3.4), 0x84cc16, 1);
+      g.lineBetween(...pt(3, 0), ...pt(16, 0));
+      g.fillStyle(0xbef264, 0.95);
+      g.fillCircle(...pt(17, 0), s(3 + kick * 1.8));
+      break;
+    }
+    case 'meteor_sling': {
+      // 流星弹弓：Y形弹弓与燃烧陨石
+      g.lineStyle(lw(3.4), 0x78350f, 1);
+      g.lineBetween(...pt(-12, 0), ...pt(-2, 0));
+      g.lineBetween(...pt(-2, 0), ...pt(9, -9));
+      g.lineBetween(...pt(-2, 0), ...pt(9, 9));
+      g.fillStyle(0xf97316, 0.95);
+      g.fillCircle(...pt(11, 0), s(5.6 + kick * 2));
+      g.fillStyle(0xfef08a, 1);
+      g.fillCircle(...pt(12.5, 0), s(2.6));
+      break;
+    }
+    case 'twin_smg': {
+      // 双持脉冲枪：双平行轻型微冲
+      g.lineStyle(lw(4.2), 0x334155, 1);
+      g.lineBetween(...pt(-10, -5), ...pt(14, -5));
+      g.lineBetween(...pt(-10, 5), ...pt(14, 5));
+      g.lineStyle(lw(2), tierColor, 1);
+      g.lineBetween(...pt(10, -5), ...pt(18 + kick * 3, -5));
+      g.lineBetween(...pt(10, 5), ...pt(18 + kick * 3, 5));
+      break;
+    }
+    case 'shuriken_fan': {
+      // 折纸飞镖：冰蓝四叶星镖
+      const rot = animT * 8;
+      g.fillStyle(0x0284c7, 0.9);
+      g.lineStyle(lw(1.8), 0xe0f2fe, 1);
+      for (let i = 0; i < 4; i++) {
+        const a = rot + (i * Math.PI) / 2;
+        g.fillTriangle(
+          wx, wy,
+          wx + Math.cos(a - 0.25) * s(7), wy + Math.sin(a - 0.25) * s(7),
+          wx + Math.cos(a) * s(15), wy + Math.sin(a) * s(15)
+        );
+      }
+      g.fillStyle(0xffffff, 1);
+      g.fillCircle(wx, wy, s(2.5));
+      break;
+    }
+    case 'sonic_cannon': {
+      // 声波共鸣炮：同心喇叭发射口
+      g.fillStyle(0x1f2937, 0.95);
+      g.lineStyle(lw(2.4), tierColor, 1);
+      g.beginPath();
+      g.moveTo(...pt(-12, -5));
+      g.lineTo(...pt(11, -12));
+      g.lineTo(...pt(11, 12));
+      g.lineTo(...pt(-12, 5));
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      g.lineStyle(lw(2), 0xd9f99d, 0.9);
+      g.beginPath();
+      g.arc(wx + cos * s(10), wy + sin * s(10), s(7 + kick * 5), angle - 0.9, angle + 0.9, false);
+      g.strokePath();
+      break;
+    }
+    case 'spear_thrust': {
+      // 长柄战矛：超长银枪头
+      g.lineStyle(lw(3.4), 0x475569, 1);
+      g.lineBetween(...pt(-18, 0), ...pt(10, 0));
+      g.fillStyle(0xe2e8f0, 1);
+      g.lineStyle(lw(1.8), tierColor, 1);
+      g.fillTriangle(...pt(24, 0), ...pt(8, -5.5), ...pt(8, 5.5));
+      break;
+    }
+    case 'scythe_reap': {
+      // 暗影镰刀：弯弧紫刃长镰
+      g.lineStyle(lw(3.4), 0x334155, 1);
+      g.lineBetween(...pt(-16, 4), ...pt(12, -2));
+      g.lineStyle(lw(3.8), tierColor, 1);
+      g.beginPath();
+      g.arc(wx + cos * s(6), wy + sin * s(6), s(13), angle - 1.5, angle + 0.45, false);
+      g.strokePath();
+      break;
+    }
+    case 'frost_ring': {
+      // 极寒环刃：冰晶轮环
+      g.lineStyle(lw(3.2), tierColor, 1);
+      g.strokeCircle(wx, wy, s(11 + kick * 3));
+      g.lineStyle(lw(1.6), 0xe0f2fe, 0.9);
+      g.strokeCircle(wx, wy, s(6.5));
+      g.fillStyle(0x38bdf8, 0.95);
+      for (let i = 0; i < 4; i++) {
+        const a = animT * 5 + (i * Math.PI) / 2;
+        g.fillCircle(wx + Math.cos(a) * s(11), wy + Math.sin(a) * s(11), s(2.4));
+      }
+      break;
+    }
+    case 'quake_gauntlet': {
+      // 裂地拳套：粗重琥珀铁拳
+      g.fillStyle(0x78350f, 0.96);
+      g.lineStyle(lw(2.4), tierColor, 1);
+      g.fillRoundedRect(wx - s(10), wy - s(9), s(22), s(18), s(5));
+      g.strokeRoundedRect(wx - s(10), wy - s(9), s(22), s(18), s(5));
+      g.fillStyle(0xfbbf24, 1);
+      g.fillCircle(...pt(10, -4), s(2.6));
+      g.fillCircle(...pt(10, 4), s(2.6));
+      break;
+    }
+    case 'flare_pistol': {
+      // 信号焰铳：短粗宽口信号枪 + 亮橙焰芯
+      g.fillStyle(0x334155, 1);
+      g.fillRect(...pt(-9, -4.5), s(12), s(9));
+      g.fillStyle(0xf97316, 1);
+      g.fillTriangle(...pt(3, -5), ...pt(14, -7.5), ...pt(14, 7.5));
+      g.fillTriangle(...pt(3, -5), ...pt(14, 7.5), ...pt(3, 5));
+      g.fillStyle(0xfef08a, 0.95);
+      g.fillCircle(...pt(12, 0), s(3.2));
+      g.lineStyle(lw(1.6), tierColor, 0.9);
+      g.strokeCircle(...pt(12, 0), s(5.2));
+      break;
+    }
+    case 'rail_needle': {
+      // 磁针连弩：双轨流线弩臂 + 青色发光磁针
+      g.lineStyle(lw(2.2), 0x475569, 1);
+      g.lineBetween(...pt(2, -11), ...pt(9, -3));
+      g.lineBetween(...pt(2, 11), ...pt(9, 3));
+      g.lineStyle(lw(1.4), 0x22d3ee, 0.9);
+      g.lineBetween(...pt(2, -11), ...pt(-6, 0));
+      g.lineBetween(...pt(2, 11), ...pt(-6, 0));
+      g.fillStyle(0x1e293b, 1);
+      g.fillTriangle(...pt(-10, -3), ...pt(14, 0), ...pt(-10, 3));
+      g.fillStyle(0x67e8f9, 1);
+      g.fillTriangle(...pt(16, 0), ...pt(4, -2), ...pt(4, 2));
+      g.fillStyle(tierColor, 0.9);
+      g.fillCircle(...pt(-3, 0), s(2.4));
+      break;
+    }
+    case 'frost_dart': {
+      // 寒霜吹箭：细长冰晶吹管 + 冰蓝尾翼飞镖
+      g.lineStyle(lw(3.4), 0x0c4a6e, 1);
+      g.lineBetween(...pt(-13, 0), ...pt(11, 0));
+      g.lineStyle(lw(1.8), 0x7dd3fc, 0.95);
+      g.lineBetween(...pt(-11, 0), ...pt(10, 0));
+      g.fillStyle(0x38bdf8, 1);
+      g.fillTriangle(...pt(16, 0), ...pt(8, -4), ...pt(8, 4));
+      g.fillStyle(0xe0f2fe, 1);
+      g.fillCircle(...pt(12, 0), s(2.2));
+      g.fillStyle(tierColor, 0.9);
+      g.fillCircle(...pt(-12, 0), s(2.8));
+      break;
+    }
+    case 'spark_orb': {
+      // 电弧球枪：圆碟发射器托举亮黄电球
+      g.fillStyle(0x1e293b, 1);
+      g.fillRect(...pt(-12, -3.5), s(14), s(7));
+      g.lineStyle(lw(2.4), 0x38bdf8, 0.95);
+      g.strokeCircle(...pt(7, 0), s(6.5));
+      g.fillStyle(0xfacc15, 0.95);
+      g.fillCircle(...pt(7, 0), s(4.2));
+      g.fillStyle(0xffffff, 1);
+      g.fillCircle(...pt(7, 0), s(2.0));
+      break;
+    }
+    case 'vortex_sling': {
+      // 旋风弹弓：Y形弹弓叉 + 紫色旋风皮筋
+      g.lineStyle(lw(3.2), 0x78350f, 1);
+      g.lineBetween(...pt(-12, 0), ...pt(-2, 0));
+      g.lineBetween(...pt(-2, 0), ...pt(8, -8));
+      g.lineBetween(...pt(-2, 0), ...pt(8, 8));
+      g.lineStyle(lw(1.6), 0xc084fc, 0.95);
+      g.lineBetween(...pt(8, -8), ...pt(-5, 0));
+      g.lineBetween(...pt(8, 8), ...pt(-5, 0));
+      g.fillStyle(0xe879f9, 0.95);
+      g.fillCircle(...pt(4, 0), s(3.8));
+      g.lineStyle(lw(1.2), tierColor, 0.8);
+      g.strokeCircle(...pt(4, 0), s(5.6));
+      break;
+    }
+    case 'chain_whip': {
+      // 裂空钢鞭：握柄 + 节节弯折带刺钢链
+      g.fillStyle(0x475569, 1);
+      g.fillRect(...pt(-12, -3), s(10), s(6));
+      g.lineStyle(lw(2.4), 0xfb923c, 0.95);
+      g.beginPath();
+      g.moveTo(...pt(-2, 0));
+      g.lineTo(...pt(4, -5));
+      g.lineTo(...pt(10, 4));
+      g.lineTo(...pt(16, -2));
+      g.strokePath();
+      g.fillStyle(0xfef08a, 1);
+      g.fillCircle(...pt(16, -2), s(3.1));
+      break;
+    }
+    case 'ice_axe': {
+      // 凛冬冰斧：深色长柄 + 双刃锯齿冰斧头
+      g.lineStyle(lw(3), 0x334155, 1);
+      g.lineBetween(...pt(-13, 0), ...pt(10, 0));
+      g.fillStyle(0x38bdf8, 1);
+      g.fillTriangle(...pt(2, 0), ...pt(11, -12), ...pt(15, 0));
+      g.fillTriangle(...pt(2, 0), ...pt(11, 12), ...pt(15, 0));
+      g.fillStyle(0xe0f2fe, 0.95);
+      g.fillTriangle(...pt(6, 0), ...pt(11, -7), ...pt(13, 0));
+      g.fillTriangle(...pt(6, 0), ...pt(11, 7), ...pt(13, 0));
+      g.lineStyle(lw(1.4), tierColor, 0.9);
+      g.strokeCircle(...pt(4, 0), s(3));
+      break;
+    }
+    case 'void_sickle': {
+      // 幽影双镰：弯弧紫光镰刃 + 金色挂环
+      g.lineStyle(lw(2.6), 0x4c1d95, 1);
+      g.lineBetween(...pt(-12, 0), ...pt(6, 0));
+      g.fillStyle(0xa855f7, 0.95);
+      g.fillTriangle(...pt(6, 0), ...pt(13, -10), ...pt(2, -11));
+      g.fillTriangle(...pt(6, 0), ...pt(13, 10), ...pt(2, 11));
+      g.fillStyle(0xf5d0fe, 0.95);
+      g.fillCircle(...pt(6, 0), s(2.8));
+      break;
+    }
+    case 'ram_hammer': {
+      // 冲城战锤：厚重赤铜带刺锤头
+      g.lineStyle(lw(3.6), 0x451a03, 1);
+      g.lineBetween(...pt(-14, 0), ...pt(7, 0));
+      g.fillStyle(0xb91c1c, 1);
+      g.fillRect(...pt(4, -10), s(11), s(20));
+      g.fillStyle(0xf59e0b, 1);
+      g.fillTriangle(...pt(15, -6), ...pt(19, -3), ...pt(15, 0));
+      g.fillTriangle(...pt(15, 0), ...pt(19, 3), ...pt(15, 6));
+      g.lineStyle(lw(1.5), tierColor, 0.9);
+      g.strokeRect(...pt(4, -10), s(11), s(20));
+      break;
+    }
+    case 'thunder_fan': {
+      // 雷光折扇：三折金电扇骨
+      g.fillStyle(0xfacc15, 0.35);
+      g.lineStyle(lw(2.2), tierColor, 1);
+      g.beginPath();
+      g.moveTo(...pt(-10, 0));
+      g.lineTo(...pt(14, -12));
+      g.lineTo(...pt(18, 0));
+      g.lineTo(...pt(14, 12));
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+      g.lineStyle(lw(1.6), 0xffffff, 0.9);
+      g.lineBetween(...pt(-10, 0), ...pt(15, 0));
+      break;
+    }
+    case 'micro_pod': case 'mortar_pack': case 'popcorn_mortar': {
+      g.fillStyle(0x1f2937, 0.96); g.lineStyle(lw(2.2), tierColor, 1);
+      g.fillRoundedRect(wx - s(11), wy - s(10), s(22), s(20), s(4));
+      g.strokeRoundedRect(wx - s(11), wy - s(10), s(22), s(20), s(4));
+      g.fillStyle(def.color, 1);
+      g.fillCircle(...pt(4, -4), s(2.8)); g.fillCircle(...pt(4, 4), s(2.8));
+      g.fillCircle(...pt(-4, 0), s(2.6));
+      break;
+    }
+    case 'holo_lure': case 'sat_cannon': case 'portal_seal': case 'astro_compass': {
+      g.fillStyle(0x0f172a, 0.92); g.lineStyle(lw(2.2), tierColor, 1);
+      g.strokeCircle(wx, wy, s(10.5 + kick * 2));
+      g.fillStyle(def.color, 0.8); g.fillCircle(wx, wy, s(5));
+      g.lineStyle(lw(2), 0xffffff, 0.9);
+      g.lineBetween(...pt(-13, 0), ...pt(13, 0));
+      g.lineBetween(...pt(0, -13), ...pt(0, 13));
+      break;
+    }
+    case 'mag_chainsaw': {
+      g.fillStyle(0x334155, 1); g.lineStyle(lw(2.2), tierColor, 1);
+      g.beginPath(); g.moveTo(...pt(-12, -5)); g.lineTo(...pt(18, -4)); g.lineTo(...pt(21, 0)); g.lineTo(...pt(18, 4)); g.lineTo(...pt(-12, 5)); g.closePath(); g.fillPath(); g.strokePath();
+      g.fillStyle(def.color, 1);
+      for (const ox of [-2, 4, 10, 15]) { g.fillCircle(...pt(ox, -5.5), s(1.8)); g.fillCircle(...pt(ox, 5.5), s(1.8)); }
+      break;
+    }
+    case 'time_hourglass': {
+      g.lineStyle(lw(2.4), tierColor, 1);
+      g.beginPath(); g.moveTo(...pt(-8, -11)); g.lineTo(...pt(8, -11)); g.lineTo(...pt(-8, 11)); g.lineTo(...pt(8, 11)); g.closePath(); g.strokePath();
+      g.fillStyle(def.color, 0.75); g.fillCircle(...pt(0, -4), s(3.4)); g.fillCircle(...pt(0, 5), s(3.4));
+      break;
+    }
+    case 'mandala_shield': case 'reflect_bubble': case 'glacier_slide': {
+      g.fillStyle(def.color, 0.35); g.lineStyle(lw(2.6), tierColor, 1);
+      g.fillCircle(wx, wy, s(12 + kick * 2)); g.strokeCircle(wx, wy, s(12 + kick * 2));
+      g.lineStyle(lw(1.6), 0xffffff, 0.9); g.strokeCircle(wx, wy, s(7.5));
+      break;
+    }
+    case 'dim_mirror': {
+      g.fillStyle(def.color, 0.38); g.lineStyle(lw(2.4), tierColor, 1);
+      g.beginPath(); g.moveTo(...pt(15, 0)); g.lineTo(...pt(0, -12)); g.lineTo(...pt(-10, 0)); g.lineTo(...pt(0, 12)); g.closePath(); g.fillPath(); g.strokePath();
+      g.fillStyle(0xffffff, 0.9); g.fillCircle(...pt(2, 0), s(3));
+      break;
+    }
+    case 'mjolnir_throw': case 'fish_boomerang': case 'polar_disc': {
+      g.fillStyle(0x1e293b, 0.95); g.lineStyle(lw(2.4), tierColor, 1);
+      g.lineBetween(...pt(-14, 0), ...pt(6, 0));
+      g.fillStyle(def.color, 0.95);
+      g.fillRoundedRect(pt(6, 0)[0] - s(6), pt(6, 0)[1] - s(9), s(12), s(18), s(3));
+      g.strokeRoundedRect(pt(6, 0)[0] - s(6), pt(6, 0)[1] - s(9), s(12), s(18), s(3));
+      break;
+    }
+    case 'storm_halberd': {
+      g.lineStyle(lw(3.4), 0x475569, 1); g.lineBetween(...pt(-18, 0), ...pt(10, 0));
+      g.fillStyle(def.color, 1); g.fillTriangle(...pt(24, 0), ...pt(8, -8), ...pt(8, 8));
+      break;
+    }
+    case 'cloud_drum': case 'caramel_mixer': {
+      g.fillStyle(0x1f2937, 0.95); g.lineStyle(lw(2.8), tierColor, 1);
+      g.fillCircle(wx, wy, s(11.5)); g.strokeCircle(wx, wy, s(11.5));
+      g.fillStyle(def.color, 0.85); g.fillCircle(wx, wy, s(6 + kick * 2));
+      break;
+    }
+    case 'twin_gatling': case 'bubble_gatling': {
+      g.lineStyle(lw(3.6), 0x334155, 1);
+      g.lineBetween(...pt(-12, -5), ...pt(16, -5)); g.lineBetween(...pt(-12, 0), ...pt(18, 0)); g.lineBetween(...pt(-12, 5), ...pt(16, 5));
+      g.fillStyle(def.color, 1); g.fillCircle(...pt(18, 0), s(3 + kick * 1.5));
+      break;
+    }
+    case 'siege_shield_gun': case 'blizzard_cannon': case 'butter_flamer': {
+      g.fillStyle(0x1f2937, 0.95); g.lineStyle(lw(2.4), tierColor, 1);
+      g.beginPath(); g.moveTo(...pt(-12, -5)); g.lineTo(...pt(13, -11)); g.lineTo(...pt(13, 11)); g.lineTo(...pt(-12, 5)); g.closePath(); g.fillPath(); g.strokePath();
+      g.fillStyle(def.color, 0.95); g.fillCircle(...pt(12, 0), s(4.2));
+      break;
+    }
+    case 'glue_bubble': case 'bubble_net': {
+      g.fillStyle(def.color, 0.3); g.lineStyle(lw(2.4), tierColor, 1);
+      g.fillCircle(...pt(6, 0), s(11 + kick * 2)); g.strokeCircle(...pt(6, 0), s(11 + kick * 2));
+      g.fillStyle(0xffffff, 0.85); g.fillCircle(...pt(3, -3), s(2.5));
+      break;
+    }
+    case 'shadow_needle': {
+      g.lineStyle(lw(2.6), tierColor, 1); g.lineBetween(...pt(-14, 0), ...pt(21, 0));
+      g.fillStyle(0xf5d0fe, 1); g.fillTriangle(...pt(24, 0), ...pt(13, -3), ...pt(13, 3));
+      break;
+    }
+    case 'clone_shuriken': {
+      const rot = animT * 10;
+      g.fillStyle(def.color, 0.92);
+      for (let i = 0; i < 4; i++) {
+        const a = rot + (i * Math.PI) / 2;
+        g.fillTriangle(wx, wy, wx + Math.cos(a - 0.3) * s(6), wy + Math.sin(a - 0.3) * s(6), wx + Math.cos(a) * s(14), wy + Math.sin(a) * s(14));
+      }
+      break;
+    }
+    case 'curtain_blade': case 'griddle_spatula': {
+      g.lineStyle(lw(3.4), 0x334155, 1); g.lineBetween(...pt(-15, 0), ...pt(4, 0));
+      g.fillStyle(def.color, 0.95); g.lineStyle(lw(2), tierColor, 1);
+      g.fillRoundedRect(pt(4, 0)[0] - s(2), pt(4, 0)[1] - s(8), s(16), s(16), s(3));
+      g.strokeRoundedRect(pt(4, 0)[0] - s(2), pt(4, 0)[1] - s(8), s(16), s(16), s(3));
+      break;
+    }
+    case 'scrap_catapult': {
+      g.lineStyle(lw(3.6), 0x475569, 1); g.lineBetween(...pt(-12, 4), ...pt(12, -8));
+      g.fillStyle(def.color, 1); g.fillCircle(...pt(12, -8), s(5.2 + kick * 2));
+      break;
+    }
+    case 'crescent_staff': {
+      g.lineStyle(lw(3.2), 0x6d28d9, 1); g.lineBetween(...pt(-16, 0), ...pt(10, 0));
+      g.lineStyle(lw(3.4), def.color, 1);
+      g.beginPath(); g.arc(wx + cos * s(13), wy + sin * s(13), s(8), angle - 1.3, angle + 1.3, false); g.strokePath();
       break;
     }
   }

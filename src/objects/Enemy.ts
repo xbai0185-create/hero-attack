@@ -129,6 +129,8 @@ export class Enemy {
   public shredMult = 1;
   public slowTimer = 0;
   public slowMult = 1;
+  /** 泡泡收藏家 E 技能：包裹定身剩余秒数（普通怪完全无法移动） */
+  public bubbleTrapTimer = 0;
   public burnTimer = 0;
   public burnDps = 0;
   public burnTick = 0;
@@ -263,6 +265,16 @@ export class Enemy {
       this.slowMult = effectiveMult;
     }
     this.slowTimer = Math.max(this.slowTimer, seconds);
+  }
+
+  public applyBubbleTrap(seconds: number): void {
+    if (this.type === 'boss') {
+      this.applySlow(seconds, 0.72);
+      return;
+    }
+    this.bubbleTrapTimer = Math.max(this.bubbleTrapTimer, seconds);
+    this.vx = 0;
+    this.vy = 0;
   }
 
   public applyBurn(seconds: number, dps: number): void {
@@ -450,6 +462,12 @@ export class Enemy {
     if (this.slowTimer > 0) {
       this.slowTimer = Math.max(0, this.slowTimer - dt);
       if (this.slowTimer <= 0) this.slowMult = 1;
+    }
+    if (this.bubbleTrapTimer > 0) {
+      this.bubbleTrapTimer = Math.max(0, this.bubbleTrapTimer - dt);
+      this.vx = 0;
+      this.vy = 0;
+      return;
     }
     if (this.shredTimer > 0) {
       this.shredTimer = Math.max(0, this.shredTimer - dt);
@@ -947,6 +965,48 @@ export class Enemy {
       g.fillStyle(0xffffff, flashOverlayAlpha);
       g.fillEllipse(cx, cy, rx * 2, ry * 2);
     }
+    this.drawStatusOverlays(g, cx, cy, animT);
+  }
+
+  /** 配合预烘 Sprite 本体使用的动态叠加层（护盾光环、引信脉动、受击闪白、状态标志） */
+  public drawBakedOverlays(g: Phaser.GameObjects.Graphics, animT: number): void {
+    const wob = Math.sin(this.wobble) * 2.2;
+    const sx = 1 + this.squash * 0.4;
+    const sy = 1 - this.squash * 0.32;
+    const rx = this.r * sx;
+    const ry = this.r * sy;
+    const cx = this.x;
+    const cy = this.y + wob;
+
+    if (this.type === 'shielder') {
+      const pulse = 0.22 + Math.sin(animT * 6) * 0.08;
+      g.fillStyle(0x22d3ee, 0.045);
+      g.fillCircle(cx, cy, PHASE1_CONFIG.shielder.auraRadius);
+      g.lineStyle(2, 0x22d3ee, pulse + 0.16);
+      g.strokeCircle(cx, cy, PHASE1_CONFIG.shielder.auraRadius);
+    } else if (this.type === 'bomber' && this.fuseState === 'arming') {
+      const pulse = 0.5 + Math.sin(animT * 36) * 0.5;
+      g.fillStyle(0xff4757, 0.22);
+      g.fillCircle(cx, cy, this.r + 8);
+      if (pulse > 0.65) {
+        g.fillStyle(0xff4757, 0.55);
+        g.fillCircle(cx, cy, rx * 0.96);
+      }
+      const k = this.r / 16;
+      g.fillStyle(0xfef08a, 1);
+      g.fillCircle(cx, cy - ry - 9 * k, 5 * k);
+    }
+
+    if (this.flash > 0) {
+      g.fillStyle(0xffffff, 0.45);
+      if (this.type === 'tank') {
+        const k = this.r / 24;
+        g.fillRoundedRect(cx - rx, cy - ry * 0.9, rx * 2, ry * 1.8, 12 * k);
+      } else {
+        g.fillCircle(cx, cy, rx * 0.95);
+      }
+    }
+
     this.drawStatusOverlays(g, cx, cy, animT);
   }
 

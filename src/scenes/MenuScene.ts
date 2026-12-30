@@ -40,6 +40,7 @@ export class MenuScene extends Phaser.Scene {
 
   private selectedHeroId = 'tech_genius';
   private showHeroStatsPanel = false;
+  private heroSelectPage = 0;
   private selectedDifficulty: DifficultyId = 'baby';
   private endlessMode = false;
   private settings: GameSettings = { ...DEFAULT_SETTINGS };
@@ -944,228 +945,305 @@ export class MenuScene extends Phaser.Scene {
 
     const f = UI_THEME.font;
 
-    // 顶部栏
-    const title = this.add.text(44, 42, '角色选择', {
+    // === 顶部栏（严格不重叠） ===
+    const title = this.add.text(44, 36, '角色选择', {
       fontFamily: f, fontSize: '26px', fontStyle: 'bold', color: UI_THEME.accentOrangeHex
+    }).setOrigin(0, 0.5).setDepth(32);
+    const countBadge = this.add.text(172, 36, `共 ${HERO_POOL.length} 位英雄`, {
+      fontFamily: f, fontSize: '13px', fontStyle: 'bold', color: UI_THEME.textSecondary
     }).setOrigin(0, 0.5).setDepth(32);
 
     const toggleLabel = this.showHeroStatsPanel
-      ? '▲ 收起基础数值与初始武装'
-      : '▼ 基础数值与初始武装';
+      ? '◀ 返回玩法说明'
+      : '查看基础数值与武装';
     const toggleBtn = createIndustrialButton(
-      this, GAME_WIDTH - 324, 42, 286, 40, toggleLabel, 'warning',
+      this, 992, 36, 236, 38, toggleLabel, 'warning',
       () => {
         sound.unlock();
         sound.pickup();
         this.showHeroStatsPanel = !this.showHeroStatsPanel;
         this.openHeroSelect();
       },
-      { fontSize: 15, selected: this.showHeroStatsPanel, depth: 38 }
+      { fontSize: 14, selected: this.showHeroStatsPanel, depth: 34 }
     );
 
-    const backBtn = createIndustrialButton(this, GAME_WIDTH - 104, 42, 118, 40, '返回', 'secondary', () => {
+    const backBtn = createIndustrialButton(this, 1180, 36, 112, 38, '返回', 'secondary', () => {
       this.clearOverlay();
       this.heroG.setVisible(true);
-    }, { fontSize: 14, depth: 38 });
-    this.overlayObjects.push(title, toggleBtn.container, backBtn.container);
+    }, { fontSize: 14, depth: 34 });
+    this.overlayObjects.push(title, countBadge, toggleBtn.container, backBtn.container);
 
     const activeHero = HERO_POOL.find(h => h.id === this.selectedHeroId) ?? HERO_POOL[0];
     const accentColor = Phaser.Display.Color.HexStringToColor(activeHero.accentHex).color;
 
-    // === 上方双栏：左英雄展示 / 右玩法讲解 ===
-    const topY = 88;
-    const topH = 420;
+    // === 上方双栏（y = 72..488, h = 416） ===
+    const topY = 72;
+    const topH = 416;
 
-    // 左栏：英雄形象与身份标签
+    // 左栏：紧凑英雄展示卡片（x = 44..364, w = 320）
     const leftX = 44;
-    const leftW = 380;
+    const leftW = 320;
     drawIndustrialPanel(g, leftX, topY, leftW, topH, {
       fill: UI_THEME.panelInner,
       border: UI_THEME.borderStrong,
       accentTop: accentColor
     });
-    const avatarBoxW = 220;
-    const avatarBoxH = 220;
+    const avatarBoxW = 200;
+    const avatarBoxH = 200;
     const avatarBoxX = leftX + (leftW - avatarBoxW) / 2;
-    const avatarBoxY = topY + 34;
+    const avatarBoxY = topY + 32;
     drawIndustrialPanel(g, avatarBoxX, avatarBoxY, avatarBoxW, avatarBoxH, {
       fill: UI_THEME.panel,
       border: accentColor,
       borderWidth: 2
     });
-    drawCornerReticle(g, avatarBoxX - 4, avatarBoxY - 4, avatarBoxW + 8, avatarBoxH + 8, 0xffffff, 14, 1.5);
-    const miniHero = new Player(avatarBoxX + avatarBoxW / 2, avatarBoxY + avatarBoxH / 2 + 6);
+    drawCornerReticle(g, avatarBoxX - 4, avatarBoxY - 4, avatarBoxW + 8, avatarBoxH + 8, 0xffffff, 12, 1.5);
+    const miniHero = new Player(avatarBoxX + avatarBoxW / 2, avatarBoxY + avatarBoxH / 2 + 8);
     applyHeroProfile(miniHero, activeHero.id);
     miniHero.draw(g, 0);
 
-    const hName = this.add.text(leftX + leftW / 2, topY + 286, activeHero.name, {
+    const hName = this.add.text(leftX + leftW / 2, topY + 258, activeHero.name, {
       fontFamily: f, fontSize: '26px', fontStyle: 'bold', color: UI_THEME.textPrimary
     }).setOrigin(0.5, 0).setDepth(32);
-    const hSub = this.add.text(leftX + leftW / 2, topY + 324, wrapCjkText(activeHero.subtitle, leftW - 44, 13), {
+    const hSub = this.add.text(leftX + leftW / 2, topY + 298, wrapCjkText(activeHero.subtitle, leftW - 36, 13), {
       fontFamily: f, fontSize: '13px', color: activeHero.accentHex, align: 'center', lineSpacing: 4
     }).setOrigin(0.5, 0).setDepth(32);
-    const hTags = this.add.text(leftX + leftW / 2, topY + 374, activeHero.tags.map(t => `[${t}]`).join('  '), {
+    const hTags = this.add.text(leftX + leftW / 2, topY + 344, activeHero.tags.map(t => `[${t}]`).join('  '), {
       fontFamily: f, fontSize: '13px', color: UI_THEME.textSecondary
     }).setOrigin(0.5, 0).setDepth(32);
-    this.overlayObjects.push(hName, hSub, hTags);
+    const startWepName = WEAPON_DEFS[activeHero.startWeapon]?.name ?? activeHero.startWeapon;
+    const hWep = this.add.text(leftX + leftW / 2, topY + 378, `初始武装：${startWepName} I阶`, {
+      fontFamily: f, fontSize: '12px', fontStyle: 'bold', color: UI_THEME.accentYellowHex
+    }).setOrigin(0.5, 0).setDepth(32);
+    this.overlayObjects.push(hName, hSub, hTags, hWep);
 
-    // 右栏：宽松的角色玩法讲解（无重叠）
-    const rightX = 444;
-    const rightW = 792;
+    // 右栏（x = 384..1236, w = 852）：玩法说明 与 基础数值 双模式切换，彻底杜绝浮层遮挡
+    const rightX = 384;
+    const rightW = 852;
     drawIndustrialPanel(g, rightX, topY, rightW, topH, {
       fill: UI_THEME.panelInner,
       border: UI_THEME.borderStrong,
-      accentTop: UI_THEME.accentOrange
+      accentTop: this.showHeroStatsPanel ? UI_THEME.accentCyan : UI_THEME.accentOrange
     });
 
-    const contentX = rightX + 34;
-    const contentW = rightW - 68;
-    const headerTitle = this.add.text(contentX, topY + 24, '玩法机制与构筑说明', {
-      fontFamily: f, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.accentOrangeHex
-    }).setDepth(32);
-    g.lineStyle(1, UI_THEME.border, 1);
-    g.lineBetween(contentX, topY + 54, rightX + rightW - 34, topY + 54);
-    this.overlayObjects.push(headerTitle);
+    const contentX = rightX + 30;
+    const contentW = rightW - 60;
 
-    let nextY = topY + 70;
-    const pTitle = this.add.text(contentX, nextY, `✦ 被动 · ${activeHero.passiveName}`, {
-      fontFamily: f, fontSize: '15px', fontStyle: 'bold', color: UI_THEME.accentGreenHex
-    }).setDepth(32);
-    const pDesc = this.add.text(contentX, nextY + 24, wrapCjkText(activeHero.passiveDesc, contentW, 14), {
-      fontFamily: f, fontSize: '14px', color: UI_THEME.textPrimary, lineSpacing: 5
-    }).setDepth(32);
-    this.overlayObjects.push(pTitle, pDesc);
-    nextY = pDesc.y + pDesc.height + 16;
-
-    if (activeHero.activeSkillName && activeHero.activeSkillDesc) {
-      const aTitle = this.add.text(contentX, nextY, `◈ 主动技 · ${activeHero.activeSkillName}`, {
-        fontFamily: f, fontSize: '15px', fontStyle: 'bold', color: UI_THEME.accentCyanHex
-      }).setDepth(32);
-      const aDesc = this.add.text(contentX, nextY + 24, wrapCjkText(activeHero.activeSkillDesc, contentW, 14), {
-        fontFamily: f, fontSize: '14px', color: UI_THEME.textPrimary, lineSpacing: 5
-      }).setDepth(32);
-      this.overlayObjects.push(aTitle, aDesc);
-      nextY = aDesc.y + aDesc.height + 16;
-    }
-
-    const wTitle = this.add.text(contentX, nextY, `⚠ 弱点代价 · ${activeHero.weaknessName}`, {
-      fontFamily: f, fontSize: '15px', fontStyle: 'bold', color: UI_THEME.accentRedHex
-    }).setDepth(32);
-    const wDesc = this.add.text(contentX, nextY + 24, wrapCjkText(activeHero.weaknessDesc, contentW, 14), {
-      fontFamily: f, fontSize: '14px', color: UI_THEME.textSecondary, lineSpacing: 5
-    }).setDepth(32);
-    const bHint = this.add.text(contentX, Math.min(topY + topH - 42, wDesc.y + wDesc.height + 18), `推荐构筑：${activeHero.buildHint}`, {
-      fontFamily: f, fontSize: '14px', fontStyle: 'bold', color: UI_THEME.accentOrangeHex
-    }).setDepth(32);
-    this.overlayObjects.push(wTitle, wDesc, bHint);
-
-    // 右上角浮层：点击「基础数值与初始武装」后展开，默认隐藏不遮挡玩法讲解
-    if (this.showHeroStatsPanel) {
-      const panelW = 468;
-      const panelH = 352;
-      const panelX = GAME_WIDTH - 44 - panelW;
-      const panelY = 74;
-      const pg = this.add.graphics().setDepth(36);
-      pg.fillStyle(0x000000, 0.45);
-      pg.fillRect(panelX + 6, panelY + 6, panelW, panelH);
-      drawIndustrialPanel(pg, panelX, panelY, panelW, panelH, {
-        fill: UI_THEME.panel,
-        border: UI_THEME.accentOrange,
-        borderWidth: 2
-      });
-      this.overlayObjects.push(pg);
-
-      const recTitle = this.add.text(panelX + 26, panelY + 18, '基础数值与初始武装', {
+    if (!this.showHeroStatsPanel) {
+      const headerTitle = this.add.text(contentX, topY + 20, '玩法机制与构筑说明', {
         fontFamily: f, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.accentOrangeHex
-      }).setDepth(37);
-      this.overlayObjects.push(recTitle);
+      }).setDepth(32);
+      g.lineStyle(1, UI_THEME.border, 1);
+      g.lineBetween(contentX, topY + 48, rightX + rightW - 30, topY + 48);
+      this.overlayObjects.push(headerTitle);
+
+      let nextY = topY + 62;
+      const pTitle = this.add.text(contentX, nextY, `✦ 被动 · ${activeHero.passiveName}`, {
+        fontFamily: f, fontSize: '15px', fontStyle: 'bold', color: UI_THEME.accentGreenHex
+      }).setDepth(32);
+      const pDesc = this.add.text(contentX, nextY + 22, wrapCjkText(activeHero.passiveDesc, contentW, 13), {
+        fontFamily: f, fontSize: '13px', color: UI_THEME.textPrimary, lineSpacing: 4
+      }).setDepth(32);
+      this.overlayObjects.push(pTitle, pDesc);
+      nextY = pDesc.y + pDesc.height + 14;
+
+      if (activeHero.activeSkillName && activeHero.activeSkillDesc) {
+        const aTitle = this.add.text(contentX, nextY, `◈ 主动技 · ${activeHero.activeSkillName}`, {
+          fontFamily: f, fontSize: '15px', fontStyle: 'bold', color: UI_THEME.accentCyanHex
+        }).setDepth(32);
+        const aDesc = this.add.text(contentX, nextY + 22, wrapCjkText(activeHero.activeSkillDesc, contentW, 13), {
+          fontFamily: f, fontSize: '13px', color: UI_THEME.textPrimary, lineSpacing: 4
+        }).setDepth(32);
+        this.overlayObjects.push(aTitle, aDesc);
+        nextY = aDesc.y + aDesc.height + 14;
+      }
+
+      const wTitle = this.add.text(contentX, nextY, `⚠ 弱点代价 · ${activeHero.weaknessName}`, {
+        fontFamily: f, fontSize: '15px', fontStyle: 'bold', color: UI_THEME.accentRedHex
+      }).setDepth(32);
+      const wDesc = this.add.text(contentX, nextY + 22, wrapCjkText(activeHero.weaknessDesc, contentW, 13), {
+        fontFamily: f, fontSize: '13px', color: UI_THEME.textSecondary, lineSpacing: 4
+      }).setDepth(32);
+      this.overlayObjects.push(wTitle, wDesc);
+
+      // 底部独立信息条（固定分区，绝不与上方文字堆叠）
+      const footerY = topY + topH - 72;
+      g.lineStyle(1, UI_THEME.border, 1);
+      g.lineBetween(contentX, footerY, rightX + rightW - 30, footerY);
+      const bHint = this.add.text(contentX, footerY + 12, `推荐构筑：${activeHero.buildHint}`, {
+        fontFamily: f, fontSize: '13px', fontStyle: 'bold', color: UI_THEME.accentOrangeHex
+      }).setDepth(32);
+      this.overlayObjects.push(bHint);
+      if (activeHero.coreUpgrades && activeHero.coreUpgrades.length > 0) {
+        const upTxt = activeHero.coreUpgrades.map(u => `${u.name}`).join('  →  ');
+        const uLine = this.add.text(contentX, footerY + 38, `专属进阶：${upTxt}`, {
+          fontFamily: f, fontSize: '12px', fontStyle: 'bold', color: UI_THEME.accentYellowHex
+        }).setDepth(32);
+        this.overlayObjects.push(uLine);
+      }
+    } else {
+      // 切换模式：双栏清晰数值表（无任何遮挡）
+      const headerTitle = this.add.text(contentX, topY + 20, '基础数值与初始武装', {
+        fontFamily: f, fontSize: '16px', fontStyle: 'bold', color: UI_THEME.accentCyanHex
+      }).setDepth(32);
+      g.lineStyle(1, UI_THEME.border, 1);
+      g.lineBetween(contentX, topY + 48, rightX + rightW - 30, topY + 48);
+      this.overlayObjects.push(headerTitle);
 
       const s = activeHero.stats;
-      const startWepName = WEAPON_DEFS[activeHero.startWeapon]?.name ?? activeHero.startWeapon;
       const statRows: Array<[string, string, string]> = [
-        ['最高波次记录', `${loadBestWave() || '—'}`, UI_THEME.accentYellowHex],
         ['最大生命值', `${s.maxHp}`, UI_THEME.accentRedHex],
         ['初始护盾', `${s.maxShield}`, UI_THEME.accentCyanHex],
-        ['护甲 / 暴击', `${s.armor >= 0 ? '+' : ''}${s.armor}  /  ${s.crit}%`, s.armor < 0 ? UI_THEME.accentRedHex : UI_THEME.accentYellowHex],
-        ['攻击速度', `+${s.atkSpd}%`, UI_THEME.accentGreenHex],
         ['基础移速', `${s.baseSpeed}`, UI_THEME.textPrimary],
-        ['初始武器', `${startWepName} I阶`, activeHero.accentHex]
+        ['基础伤害', `${s.dmgPct >= 0 ? '+' : ''}${s.dmgPct}%`, s.dmgPct < 0 ? UI_THEME.accentRedHex : UI_THEME.accentGreenHex],
+        ['攻击速度', `${s.atkSpd >= 0 ? '+' : ''}${s.atkSpd}%`, UI_THEME.accentGreenHex],
+        ['暴击率', `${s.crit}%`, UI_THEME.accentYellowHex],
+        ['护甲', `${s.armor >= 0 ? '+' : ''}${s.armor}`, s.armor < 0 ? UI_THEME.accentRedHex : UI_THEME.textPrimary],
+        ['闪避率', `${s.dodge}%`, UI_THEME.accentCyanHex],
+        ['拾取范围', `${s.pickup}`, UI_THEME.textPrimary],
+        ['收获 / 幸运', `${s.harvesting} / ${s.luck}`, UI_THEME.accentYellowHex],
+        ['武器射程修正', `${(s.weaponRangePct ?? 0) >= 0 ? '+' : ''}${s.weaponRangePct ?? 0}%`, (s.weaponRangePct ?? 0) < 0 ? UI_THEME.accentRedHex : UI_THEME.textSecondary],
+        ['近战伤害修正', `${(s.meleeDmgPct ?? 0) >= 0 ? '+' : ''}${s.meleeDmgPct ?? 0}%`, (s.meleeDmgPct ?? 0) < 0 ? UI_THEME.accentRedHex : UI_THEME.textSecondary]
       ];
+      const colW = (contentW - 40) / 2;
       statRows.forEach(([k, v, c], idx) => {
-        const y = panelY + 58 + idx * 40;
-        const kt = this.add.text(panelX + 26, y, k, { fontFamily: f, fontSize: '14px', color: UI_THEME.textSecondary }).setDepth(37);
-        const vt = this.add.text(panelX + panelW - 26, y, v, { fontFamily: f, fontSize: '15px', fontStyle: 'bold', color: c }).setOrigin(1, 0).setDepth(37);
-        pg.lineStyle(1, 0x1c1e24, 1);
-        pg.lineBetween(panelX + 26, y + 24, panelX + panelW - 26, y + 24);
+        const col = idx % 2;
+        const row = Math.floor(idx / 2);
+        const rx = contentX + col * (colW + 40);
+        const ry = topY + 68 + row * 48;
+        const kt = this.add.text(rx, ry, k, { fontFamily: f, fontSize: '14px', color: UI_THEME.textSecondary }).setDepth(32);
+        const vt = this.add.text(rx + colW, ry, v, { fontFamily: f, fontSize: '15px', fontStyle: 'bold', color: c }).setOrigin(1, 0).setDepth(32);
+        g.lineStyle(1, 0x1c1e24, 1);
+        g.lineBetween(rx, ry + 26, rx + colW, ry + 26);
         this.overlayObjects.push(kt, vt);
       });
+
+      const footerY = topY + topH - 58;
+      g.lineStyle(1, UI_THEME.border, 1);
+      g.lineBetween(contentX, footerY, rightX + rightW - 30, footerY);
+      const bestTxt = this.add.text(contentX, footerY + 18, `历史最高波次：${loadBestWave() || '暂无记录'}`, {
+        fontFamily: f, fontSize: '13px', fontStyle: 'bold', color: UI_THEME.accentYellowHex
+      }).setDepth(32);
+      const wepTxt = this.add.text(rightX + rightW - 30, footerY + 18, `初始武装：${startWepName} I阶`, {
+        fontFamily: f, fontSize: '13px', fontStyle: 'bold', color: activeHero.accentHex
+      }).setOrigin(1, 0).setDepth(32);
+      this.overlayObjects.push(bestTxt, wepTxt);
     }
 
-    // 右下角按钮：确认选择英雄并返回主画面（同步主画面英雄展示）
-    const confirmBtn = createIndustrialButton(this, 1094, 622, 280, 62, '选择英雄', 'primary', () => {
+    // === 下方区域：左侧 2×5 横向角色卡片网格（x = 44..928） / 右侧独立确认区（x = 952..1236） ===
+    const rowLabel = this.add.text(44, 504, '可用角色（点击切换）', {
+      fontFamily: f, fontSize: '13px', fontStyle: 'bold', color: UI_THEME.textSecondary
+    }).setDepth(32);
+    this.overlayObjects.push(rowLabel);
+
+    const cols = 5;
+    const rows = 2;
+    const pageSize = cols * rows;
+    const totalPages = Math.max(1, Math.ceil(HERO_POOL.length / pageSize));
+    if (this.heroSelectPage >= totalPages) this.heroSelectPage = totalPages - 1;
+    if (this.heroSelectPage < 0) this.heroSelectPage = 0;
+
+    // 超过 1 页时在「可用角色」行右侧自动显示翻页控制（不挤压卡片）
+    if (totalPages > 1) {
+      const prevBtn = createIndustrialButton(this, 768, 512, 42, 26, '‹', 'secondary', () => {
+        if (this.heroSelectPage <= 0) return;
+        this.heroSelectPage -= 1;
+        sound.buy();
+        this.openHeroSelect();
+      }, { fontSize: 16, depth: 34 });
+      const pageTxt = this.add.text(828, 512, `${this.heroSelectPage + 1} / ${totalPages}`, {
+        fontFamily: f, fontSize: '13px', fontStyle: 'bold', color: UI_THEME.textPrimary
+      }).setOrigin(0.5).setDepth(32);
+      const nextBtn = createIndustrialButton(this, 888, 512, 42, 26, '›', 'secondary', () => {
+        if (this.heroSelectPage >= totalPages - 1) return;
+        this.heroSelectPage += 1;
+        sound.buy();
+        this.openHeroSelect();
+      }, { fontSize: 16, depth: 34 });
+      this.overlayObjects.push(prevBtn.container, pageTxt, nextBtn.container);
+    }
+
+    const cardW = 168;
+    const cardH = 72;
+    const gapX = 11;
+    const gapY = 14;
+    const gridStartY = 532;
+    const pageHeroes = HERO_POOL.slice(this.heroSelectPage * pageSize, (this.heroSelectPage + 1) * pageSize);
+
+    for (let i = 0; i < pageHeroes.length; i++) {
+      const hero = pageHeroes[i];
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const tx = 44 + col * (cardW + gapX);
+      const ty = gridStartY + row * (cardH + gapY);
+      const isSelected = hero.id === this.selectedHeroId;
+
+      drawIndustrialPanel(g, tx, ty, cardW, cardH, {
+        fill: isSelected ? 0x1c202a : UI_THEME.panelInner,
+        border: isSelected ? UI_THEME.accentOrange : hero.unlocked ? UI_THEME.borderStrong : 0x1e2026,
+        borderWidth: isSelected ? 2 : 1
+      });
+      if (isSelected) {
+        drawCornerReticle(g, tx - 2, ty - 2, cardW + 4, cardH + 4, 0xffffff, 9, 1.5);
+      }
+
+      // 左侧迷你豆子头像
+      const tileG = this.add.graphics().setDepth(32);
+      const tileHero = new Player(tx + 34, ty + cardH / 2);
+      applyHeroProfile(tileHero, hero.id);
+      tileHero.facing = 1;
+      tileHero.stats.shield = 0;
+      const scale = 0.56;
+      tileG.setScale(scale);
+      tileHero.x = (tx + 34) / scale;
+      tileHero.y = (ty + cardH / 2 + 2) / scale;
+      tileHero.draw(tileG, 0.4);
+      this.overlayObjects.push(tileG);
+
+      // 右侧名称与首标签（横向舒展，绝不挤在一起）
+      const nm = this.add.text(tx + 64, ty + 20, hero.name, {
+        fontFamily: f, fontSize: '14px', fontStyle: 'bold',
+        color: isSelected ? UI_THEME.accentOrangeHex : hero.unlocked ? UI_THEME.textPrimary : UI_THEME.textMuted
+      }).setOrigin(0, 0.5).setDepth(32);
+      const tag = this.add.text(tx + 64, ty + 46, hero.tags.slice(0, 2).join(' · '), {
+        fontFamily: f, fontSize: '11px', color: isSelected ? hero.accentHex : UI_THEME.textSecondary
+      }).setOrigin(0, 0.5).setDepth(32);
+
+      const z = this.add.zone(tx + cardW / 2, ty + cardH / 2, cardW, cardH)
+        .setDepth(33)
+        .setInteractive({ useHandCursor: hero.unlocked });
+      z.on('pointerdown', () => {
+        if (!hero.unlocked) return;
+        this.selectedHeroId = hero.id;
+        this.syncMainMenuHeroPreview();
+        sound.buy();
+        this.openHeroSelect();
+      });
+      this.overlayObjects.push(nm, tag, z);
+    }
+
+    // 右下角独立确认面板（x = 952..1236，与网格留 24px 纯净间距）
+    const confirmBoxX = 952;
+    const confirmBoxW = 284;
+    drawIndustrialPanel(g, confirmBoxX, gridStartY, confirmBoxW, cardH * 2 + gapY, {
+      fill: UI_THEME.panelInner,
+      border: UI_THEME.borderStrong,
+      accentTop: accentColor
+    });
+    const selLabel = this.add.text(confirmBoxX + confirmBoxW / 2, gridStartY + 26, '当前已选角色', {
+      fontFamily: f, fontSize: '12px', color: UI_THEME.textSecondary
+    }).setOrigin(0.5).setDepth(32);
+    const selName = this.add.text(confirmBoxX + confirmBoxW / 2, gridStartY + 52, activeHero.name, {
+      fontFamily: f, fontSize: '18px', fontStyle: 'bold', color: activeHero.accentHex
+    }).setOrigin(0.5).setDepth(32);
+    const confirmBtn = createIndustrialButton(this, confirmBoxX + confirmBoxW / 2, gridStartY + 114, 240, 52, '选择英雄', 'primary', () => {
       sound.unlock();
       sound.pickup();
       this.syncMainMenuHeroPreview();
       this.clearOverlay();
       this.heroG.setVisible(true);
-    }, { fontSize: 20, depth: 34 });
-    this.overlayObjects.push(confirmBtn.container);
-
-    // === 下方：一整排方形角色头像网格 ===
-    const rowLabel = this.add.text(44, 536, '可用角色', {
-      fontFamily: f, fontSize: '14px', fontStyle: 'bold', color: UI_THEME.textSecondary
-    }).setDepth(32);
-    this.overlayObjects.push(rowLabel);
-
-    const tileSize = 112;
-    const gap = 18;
-    const totalSlots = 6;
-    for (let i = 0; i < totalSlots; i++) {
-      const hero = HERO_POOL[i];
-      const tx = 44 + i * (tileSize + gap);
-      const ty = 568;
-      const isSelected = Boolean(hero && hero.id === this.selectedHeroId);
-
-      drawIndustrialPanel(g, tx, ty, tileSize, tileSize, {
-        fill: hero ? UI_THEME.panelInner : 0x0a0b0d,
-        border: isSelected ? UI_THEME.accentOrange : hero?.unlocked ? UI_THEME.borderStrong : 0x1e2026,
-        borderWidth: isSelected ? 2 : 1
-      });
-      if (isSelected) {
-        drawCornerReticle(g, tx - 3, ty - 3, tileSize + 6, tileSize + 6, 0xffffff, 12, 2);
-      }
-
-      if (hero) {
-        const badge = this.add.text(tx + tileSize / 2, ty + 32, hero.unlocked ? '出战' : '未解锁', {
-          fontFamily: f, fontSize: '11px', fontStyle: 'bold',
-          color: isSelected ? UI_THEME.accentOrangeHex : hero.unlocked ? UI_THEME.accentCyanHex : UI_THEME.textMuted
-        }).setOrigin(0.5).setDepth(32);
-        const nm = this.add.text(tx + tileSize / 2, ty + 62, hero.name, {
-          fontFamily: f, fontSize: '15px', fontStyle: 'bold',
-          color: hero.unlocked ? UI_THEME.textPrimary : UI_THEME.textMuted
-        }).setOrigin(0.5).setDepth(32);
-        const tag = this.add.text(tx + tileSize / 2, ty + 88, hero.tags[0] ?? '', {
-          fontFamily: f, fontSize: '11px', color: UI_THEME.textSecondary
-        }).setOrigin(0.5).setDepth(32);
-
-        const z = this.add.zone(tx + tileSize / 2, ty + tileSize / 2, tileSize, tileSize)
-          .setDepth(33)
-          .setInteractive({ useHandCursor: hero.unlocked });
-        z.on('pointerdown', () => {
-          if (!hero.unlocked) return;
-          this.selectedHeroId = hero.id;
-          this.syncMainMenuHeroPreview();
-          sound.buy();
-          this.openHeroSelect();
-        });
-        this.overlayObjects.push(badge, nm, tag, z);
-      } else {
-        const lock = this.add.text(tx + tileSize / 2, ty + tileSize / 2, '—', {
-          fontFamily: f, fontSize: '20px', color: '#33363f'
-        }).setOrigin(0.5).setDepth(32);
-        this.overlayObjects.push(lock);
-      }
-    }
+    }, { fontSize: 18, depth: 34 });
+    this.overlayObjects.push(selLabel, selName, confirmBtn.container);
   }
 
   private refreshBestWaveLabel(): void {
