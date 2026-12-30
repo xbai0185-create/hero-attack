@@ -1078,7 +1078,7 @@ class CoopNetworkManager {
     if (conn?.open) conn.send(msg);
   }
 
-  public canSendStateTo(guestId: string, maxBufferedBytes = 96 * 1024): boolean {
+  public canSendStateTo(guestId: string, maxBufferedBytes = 145 * 1024): boolean {
     if (this.role !== 'host') return false;
     const conn = this.guestConns.get(guestId);
     if (!conn?.open) return false;

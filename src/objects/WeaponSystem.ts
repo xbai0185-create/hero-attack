@@ -332,7 +332,10 @@ export class WeaponSystem {
   }
 
   public updateFx(dt: number): void {
-    for (const p of this.particles) {
+    const particles = this.particles;
+    let pw = 0;
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       if (p.drag) {
@@ -344,17 +347,45 @@ export class WeaponSystem {
         p.r += p.grow * dt;
       }
       p.life -= dt;
+      if (p.life > 0) particles[pw++] = p;
     }
-    this.particles = this.particles.filter(p => p.life > 0);
+    particles.length = pw;
 
-    for (const l of this.lightnings) l.life -= dt;
-    this.lightnings = this.lightnings.filter(l => l.life > 0).slice(-PHASE1_CONFIG.caps.maxLightnings);
+    const lightnings = this.lightnings;
+    let lw = 0;
+    for (let i = 0; i < lightnings.length; i++) {
+      const l = lightnings[i];
+      l.life -= dt;
+      if (l.life > 0) lightnings[lw++] = l;
+    }
+    lightnings.length = lw;
+    if (lightnings.length > PHASE1_CONFIG.caps.maxLightnings) {
+      lightnings.splice(0, lightnings.length - PHASE1_CONFIG.caps.maxLightnings);
+    }
 
-    for (const s of this.slashes) s.life -= dt;
-    this.slashes = this.slashes.filter(s => s.life > 0).slice(-PHASE1_CONFIG.caps.maxSlashes);
+    const slashes = this.slashes;
+    let sw = 0;
+    for (let i = 0; i < slashes.length; i++) {
+      const s = slashes[i];
+      s.life -= dt;
+      if (s.life > 0) slashes[sw++] = s;
+    }
+    slashes.length = sw;
+    if (slashes.length > PHASE1_CONFIG.caps.maxSlashes) {
+      slashes.splice(0, slashes.length - PHASE1_CONFIG.caps.maxSlashes);
+    }
 
-    for (const b of this.beams) b.life -= dt;
-    this.beams = this.beams.filter(b => b.life > 0).slice(-PHASE1_CONFIG.caps.maxBeams);
+    const beams = this.beams;
+    let bw = 0;
+    for (let i = 0; i < beams.length; i++) {
+      const b = beams[i];
+      b.life -= dt;
+      if (b.life > 0) beams[bw++] = b;
+    }
+    beams.length = bw;
+    if (beams.length > PHASE1_CONFIG.caps.maxBeams) {
+      beams.splice(0, beams.length - PHASE1_CONFIG.caps.maxBeams);
+    }
   }
 
   public drawWeapons(g: Phaser.GameObjects.Graphics): void {
