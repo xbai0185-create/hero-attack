@@ -22,6 +22,7 @@ export interface LobbyPlayer {
 export interface RemoteInputPacket {
   type: 'input';
   id: string;
+  seq: number;
   mx: number;
   my: number;
 }
@@ -67,15 +68,6 @@ export interface NetSnapshotPlayer {
   moduleInventory?: ModuleId[];
   pickedUpgrades?: Array<{ name: string; desc: string; tier: WeaponTier }>;
   activeCd?: number;
-  activeBuff?: number;
-  hammerSlam?: number;
-  staticCharge?: number;
-  turretActive?: boolean;
-  barrierReady?: boolean;
-  barrierCd?: number;
-  popcornCount?: number;
-  starStacks?: number;
-  decoyCount?: number;
   scrapCount?: number;
   scrapPow?: boolean;
   bubbleCount?: number;
@@ -392,11 +384,11 @@ export type GuestActionMessage =
   | { type: 'module_salvage'; reqId: string; inventoryIdx: number }
   | { type: 'active_skill'; reqId: string };
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const MAX_ROOM_PLAYERS = 4;
 export const ROOM_CODE_LENGTH = 6;
 
-const ROOM_PREFIX = 'hero-attack-v2-room-';
+const ROOM_PREFIX = 'hero-attack-v3-room-';
 const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 排除易混淆字符 0/O/1/I
 const CONNECT_TIMEOUT_MS = 10_000;
 const HEARTBEAT_INTERVAL_MS = 3_000;
@@ -485,7 +477,9 @@ function parseNetMessage(raw: unknown): NetMessage | null {
       if (typeof raw.win !== 'boolean' || typeof raw.wave !== 'number') return null;
       return raw as unknown as NetMessage;
     case 'input':
-      if (typeof raw.id !== 'string' || typeof raw.mx !== 'number' || typeof raw.my !== 'number') return null;
+      if (typeof raw.id !== 'string' || typeof raw.seq !== 'number' || !Number.isFinite(raw.seq) ||
+          typeof raw.mx !== 'number' || !Number.isFinite(raw.mx) ||
+          typeof raw.my !== 'number' || !Number.isFinite(raw.my)) return null;
       return raw as unknown as NetMessage;
     case 'state':
       if (typeof raw.wave !== 'number' || !Array.isArray(raw.players) || !Array.isArray(raw.enemies)) return null;
@@ -571,6 +565,8 @@ class CoopNetworkManager {
   private lastSeenAt = new Map<string, number>();
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private roomLocked = false;
+  private inputSeq = 0;
+  private lastInputSeq = new Map<string, number>();
   private activeTimer: ReturnType<typeof setTimeout> | null = null;
   private beforeUnloadBound = false;
 
@@ -684,6 +680,15 @@ class CoopNetworkManager {
     return MAX_ROOM_PLAYERS;
   }
 
+  private acceptInput(guestId: string, msg: NetMessage): boolean {
+    if (msg.type !== 'input') return true;
+    const lastSeq = this.lastInputSeq.get(guestId) ?? -1;
+    if (msg.seq <= lastSeq) return false;
+    this.lastInputSeq.set(guestId, msg.seq);
+    this.lastSeenAt.set(guestId, Date.now());
+    return true;
+  }
+
   private sendAndClose(conn: DataConnection, code: NetRejectCode, message: string): void {
     try {
       if (conn.open) conn.send({ type: 'reject', code, message } satisfies NetMessage);
@@ -788,7 +793,7 @@ class CoopNetworkManager {
             const msg = parseNetMessage(raw);
             if (!msg) return;
             if (msg.type === 'input') {
-              this.lastSeenAt.set(guestId, Date.now());
+              if (!this.acceptInput(guestId, msg)) return;
               this.onMessage?.(msg, guestId);
             }
           });
@@ -850,7 +855,8 @@ class CoopNetworkManager {
               if (prev && prev !== conn) {
                 try { prev.close(); } catch { /* noop */ }
               }
-              this.guestConns.set(guestId, conn);
+            this.guestConns.set(guestId, conn);
+              this.lastInputSeq.delete(guestId);
               this.startHeartbeat();
               if (!this.players.some(p => p.id === guestId)) {
                 const seat = this.allocSeat();
@@ -874,6 +880,12 @@ class CoopNetworkManager {
           }
 
           if (!joined) return;
+
+          if (msg.type === 'input') {
+            if (!this.acceptInput(guestId, msg)) return;
+            this.onMessage?.(msg, guestId);
+            return;
+          }
 
           if (msg.type === 'ready') {
             if (this.roomLocked) return;
@@ -900,6 +912,7 @@ class CoopNetworkManager {
           }
           if (joined) {
             this.players = this.players.filter(p => p.id !== guestId);
+            this.lastInputSeq.delete(guestId);
             this.broadcastLobby();
           }
         };
@@ -1164,7 +1177,7 @@ class CoopNetworkManager {
 
   public sendInput(mx: number, my: number): void {
     if (this.role !== 'guest') return;
-    const pkt: RemoteInputPacket = { type: 'input', id: this.myId, mx, my };
+    const pkt: RemoteInputPacket = { type: 'input', id: this.myId, seq: ++this.inputSeq, mx, my };
     if (this.hostFastConn?.open) {
       try { this.hostFastConn.send(pkt); return; } catch { /* fallback below */ }
     }
@@ -1187,6 +1200,8 @@ class CoopNetworkManager {
     this.rttMs = -1;
     this.guestRtts.clear();
     this.lastSeenAt.clear();
+    this.lastInputSeq.clear();
+    this.inputSeq = 0;
     if (notifyGuests && this.role === 'host') {
       const closedMsg: NetMessage = { type: 'room_closed', reason: '房主已经离开' };
       for (const c of this.guestConns.values()) {
