@@ -122,7 +122,7 @@ import {
   type ActiveBattleEvent,
   type BattleEventId
 } from '../utils/events';
-import { coopNet, type CoopRole, type NetLevelUpPick, type NetMessage, type NetSfxKind, type NetSnapshotEvent, type NetSnapshotFloatText, type NetStatePacket } from '../utils/network';
+import { coopNet, type CoopRole, type NetLevelUpPick, type NetMessage, type NetSfxKind, type NetSnapshotBullet, type NetSnapshotEnemy, type NetSnapshotEvent, type NetSnapshotFloatText, type NetStatePacket } from '../utils/network';
 
 interface RemotePlayerState {
   id: string;
@@ -4311,43 +4311,118 @@ export class GameScene extends Phaser.Scene {
     const bosses = this.enemies.filter(e => e.type === 'boss');
     const nonBosses = this.enemies.filter(e => e.type !== 'boss');
     const packEnemy = (e: Enemy) => {
-      const vx = Math.round(e.vx);
-      const vy = Math.round(e.vy);
-      return {
-        id: e.netId,
+      const out: NetSnapshotEnemy = {
         t: e.type,
-        bt: e.type === 'boss' ? e.bossTier : undefined,
         x: Math.round(e.x),
         y: Math.round(e.y),
-        vx: vx !== 0 ? vx : undefined,
-        vy: vy !== 0 ? vy : undefined,
         r: e.r,
         hp: Math.ceil(e.hp),
-        maxHp: e.maxHp,
-        phase: e.type === 'boss' ? e.phase : undefined,
-        sh: e.type === 'boss' ? e.shielded : undefined,
-        pz: e.type === 'boss' ? e.paralyzeTimer > 0 : undefined,
-        as: e.auraShielded || undefined,
-        fl: e.flash > 0 ? r2(e.flash) : undefined,
-        sq: e.squash > 0.01 ? r2(e.squash) : undefined,
-        fm: e.type === 'bomber' && e.fuseState === 'arming'
-          ? r2(clamp(1 - e.fuseTimer / Math.max(0.05, e.fuseMax), 0, 1))
-          : undefined,
-        sw: e.spawnWarn > 0 ? r2(e.spawnWarn) : undefined,
-        name: e.type === 'boss' ? e.displayName : undefined
+        maxHp: e.maxHp
       };
+      if (e.netId !== undefined) out.id = e.netId;
+      const vx = Math.round(e.vx);
+      const vy = Math.round(e.vy);
+      if (vx !== 0) out.vx = vx;
+      if (vy !== 0) out.vy = vy;
+      if (e.type === 'boss') {
+        out.bt = e.bossTier;
+        out.phase = e.phase;
+        if (e.shielded) out.sh = true;
+        if (e.paralyzeTimer > 0) out.pz = true;
+        if (e.displayName) out.name = e.displayName;
+      } else if (e.type === 'bomber' && e.fuseState === 'arming') {
+        out.fm = r2(clamp(1 - e.fuseTimer / Math.max(0.05, e.fuseMax), 0, 1));
+      }
+      if (e.auraShielded) out.as = true;
+      if (e.flash > 0) out.fl = r2(e.flash);
+      if (e.squash > 0.01) out.sq = r2(e.squash);
+      if (e.spawnWarn > 0) out.sw = r2(e.spawnWarn);
+      return out;
     };
+    const packEnemyBullet = (b: { x: number; y: number; vx: number; vy: number; r: number; color?: number; isSub?: boolean }) => {
+      const out: NetSnapshotBullet = {
+        x: Math.round(b.x),
+        y: Math.round(b.y),
+        r: b.r
+      };
+      const vx = Math.round(b.vx);
+      const vy = Math.round(b.vy);
+      if (vx !== 0) out.vx = vx;
+      if (vy !== 0) out.vy = vy;
+      if (b.color !== undefined) out.c = b.color;
+      if (b.isSub) out.sub = true;
+      return out;
+    };
+    const packPlayerBullet = (b: { x: number; y: number; vx: number; vy: number; r: number; color: number; defId: WeaponId; isCluster?: boolean; isOverloaded?: boolean }) => {
+      const out: NetSnapshotBullet = {
+        x: Math.round(b.x),
+        y: Math.round(b.y),
+        r: b.r,
+        k: b.defId
+      };
+      const vx = Math.round(b.vx);
+      const vy = Math.round(b.vy);
+      if (vx !== 0) out.vx = vx;
+      if (vy !== 0) out.vy = vy;
+      if (b.color !== undefined) out.c = b.color;
+      if (b.isCluster) out.cl = true;
+      if (b.isOverloaded) out.ov = true;
+      return out;
+    };
+    // O(N) 视口优先采样器：先取客机视口内的实体，不足上限再补近距离屏外实体，彻底消除 4 人房每帧 12 次全数组 sort()
+    const collectNear = <T extends { x: number; y: number }>(
+      arr: T[],
+      gx: number,
+      gy: number,
+      cap: number,
+      nearR2: number
+    ): T[] => {
+      if (arr.length <= cap) return arr;
+      const out: T[] = [];
+      const fallback: T[] = [];
+      const farR2 = nearR2 * 2.25;
+      for (let i = 0; i < arr.length; i++) {
+        const it = arr[i];
+        const dx = it.x - gx;
+        const dy = it.y - gy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 <= nearR2) {
+          out.push(it);
+          if (out.length >= cap) return out;
+        } else if (d2 <= farR2 && fallback.length < cap) {
+          fallback.push(it);
+        }
+      }
+      for (let i = 0; i < fallback.length && out.length < cap; i++) {
+        out.push(fallback[i]);
+      }
+      return out;
+    };
+
     const healPickups = this.pickups.filter(p => p.type === 'heal');
     const gearPickups = this.pickups.filter(p => p.type !== 'heal');
-    const baseEnemies = nonBosses.length + bosses.length > 110
-      ? [
-          ...bosses,
-          ...nonBosses
-            .slice()
-            .sort((a, b) => ((a.x - this.player.x) ** 2 + (a.y - this.player.y) ** 2) - ((b.x - this.player.x) ** 2 + (b.y - this.player.y) ** 2))
-            .slice(0, Math.max(0, 110 - bosses.length))
-        ]
-      : this.enemies;
+    const allPBullets = [
+      ...this.weaponSys.bullets,
+      ...this.remotePlayers.flatMap(rp => rp.weaponSys.bullets)
+    ];
+    const allBeams = [
+      ...this.weaponSys.beams.slice(-10),
+      ...this.remotePlayers.flatMap(rp => rp.weaponSys.beams.slice(-10))
+    ];
+    const allSlashes = [
+      ...this.weaponSys.slashes.slice(-10),
+      ...this.remotePlayers.flatMap(rp => rp.weaponSys.slashes.slice(-10))
+    ];
+    const allBolts = [
+      ...this.weaponSys.lightnings.slice(-12),
+      ...this.remotePlayers.flatMap(rp => rp.weaponSys.lightnings.slice(-12))
+    ];
+    const hasGuests = this.remotePlayers.length > 0;
+    const baseEnemies = hasGuests
+      ? []
+      : (nonBosses.length + bosses.length > 110
+          ? [...bosses, ...collectNear(nonBosses, this.player.x, this.player.y, Math.max(0, 110 - bosses.length), 880 * 880)]
+          : this.enemies);
 
     const pkt: NetStatePacket = {
       type: 'state',
@@ -4451,31 +4526,10 @@ export class GameScene extends Phaser.Scene {
           }))
         }))
       ],
-      enemies: baseEnemies.map(packEnemy),
-      eBullets: this.enemyBullets.slice(0, 90).map(b => ({
-        x: Math.round(b.x),
-        y: Math.round(b.y),
-        vx: Math.round(b.vx),
-        vy: Math.round(b.vy),
-        r: b.r,
-        c: b.color,
-        sub: b.isSub || undefined
-      })),
-      pBullets: [
-        ...this.weaponSys.bullets.slice(0, 40),
-        ...this.remotePlayers.flatMap(rp => rp.weaponSys.bullets.slice(0, 28))
-      ].slice(0, 80).map(b => ({
-        x: Math.round(b.x),
-        y: Math.round(b.y),
-        vx: Math.round(b.vx),
-        vy: Math.round(b.vy),
-        r: b.r,
-        c: b.color,
-        k: b.defId,
-        cl: b.isCluster || undefined,
-        ov: b.isOverloaded || undefined
-      })),
-      pickups: [
+      enemies: hasGuests ? [] : baseEnemies.map(packEnemy),
+      eBullets: hasGuests ? [] : this.enemyBullets.slice(0, 90).map(packEnemyBullet),
+      pBullets: hasGuests ? [] : allPBullets.slice(0, 80).map(packPlayerBullet),
+      pickups: hasGuests ? [] : [
         ...healPickups.slice(0, 16),
         ...gearPickups.slice(0, 64)
       ].map(p => ({
@@ -4546,39 +4600,9 @@ export class GameScene extends Phaser.Scene {
             };
           })
         : undefined,
-      beams: [
-        ...this.weaponSys.beams.slice(-8),
-        ...this.remotePlayers.flatMap(rp => rp.weaponSys.beams.slice(-8))
-      ].slice(-24).map(b => ({
-        x1: Math.round(b.x1),
-        y1: Math.round(b.y1),
-        x2: Math.round(b.x2),
-        y2: Math.round(b.y2),
-        w: b.width,
-        c: b.color,
-        a: r2(Math.max(0, b.life / Math.max(0.01, b.maxLife)))
-      })),
-      slashes: [
-        ...this.weaponSys.slashes.slice(-8),
-        ...this.remotePlayers.flatMap(rp => rp.weaponSys.slashes.slice(-8))
-      ].slice(-24).map(s => ({
-        x: Math.round(s.x),
-        y: Math.round(s.y),
-        ang: r2(s.angle),
-        rng: Math.round(s.range),
-        c: s.color,
-        a: r2(Math.max(0, s.life / Math.max(0.01, s.maxLife)))
-      })),
-      bolts: [
-        ...this.weaponSys.lightnings.slice(-10),
-        ...this.remotePlayers.flatMap(rp => rp.weaponSys.lightnings.slice(-10))
-      ].slice(-24).map(l => ({
-        x1: Math.round(l.x1),
-        y1: Math.round(l.y1),
-        x2: Math.round(l.x2),
-        y2: Math.round(l.y2),
-        a: r2(Math.max(0, l.life / 0.16))
-      })),
+      beams: undefined,
+      slashes: undefined,
+      bolts: undefined,
       missiles: this.bossMissiles.map(m => ({
         x: Math.round(m.x),
         y: Math.round(m.y),
@@ -4636,61 +4660,75 @@ export class GameScene extends Phaser.Scene {
     this.coopPendingFloats = [];
     this.coopPendingSfx = [];
 
-    if (this.remotePlayers.length === 0) {
+    if (!hasGuests) {
       coopNet.broadcast(pkt);
       return;
     }
+
+    const vHalfW = GAME_WIDTH * 0.5 + 160;
+    const vHalfH = GAME_HEIGHT * 0.5 + 160;
+    const nearEnemyR2 = 860 * 860;
+    const nearBulletR2 = 760 * 760;
+    const nearPickupR2 = 820 * 820;
+
     for (const rp of this.remotePlayers) {
-      // W8+ 防拥塞背压保护：如果发送缓冲区堆积超过 145KB，跳过本帧 playing 状态快照（商店/升级等关键状态不跳过）
+      // 防拥塞背压保护：如果发送缓冲区堆积超过 48KB，跳过本帧 playing 状态快照（商店/升级等关键状态不跳过）
       if (hostMode === 'playing' && !coopNet.canSendStateTo(rp.id)) continue;
       const gx = rp.x;
       const gy = rp.y;
-      const guestEnemies = nonBosses.length + bosses.length > 110
-        ? [
-            ...bosses,
-            ...nonBosses
-              .slice()
-              .sort((a, b) => ((a.x - gx) ** 2 + (a.y - gy) ** 2) - ((b.x - gx) ** 2 + (b.y - gy) ** 2))
-              .slice(0, Math.max(0, 110 - bosses.length))
-          ].map(packEnemy)
-        : pkt.enemies;
-      const guestEBullets = this.enemyBullets.length > 90
-        ? this.enemyBullets
-            .slice()
-            .sort((a, b) => ((a.x - gx) ** 2 + (a.y - gy) ** 2) - ((b.x - gx) ** 2 + (b.y - gy) ** 2))
-            .slice(0, 90)
+      const pickedNonBoss = collectNear(nonBosses, gx, gy, Math.max(0, 100 - bosses.length), nearEnemyR2);
+      const guestEnemies = bosses.length > 0
+        ? [...bosses, ...pickedNonBoss].map(packEnemy)
+        : pickedNonBoss.map(packEnemy);
+      const guestEBullets = collectNear(this.enemyBullets, gx, gy, 84, nearBulletR2).map(packEnemyBullet);
+      const guestPBullets = collectNear(allPBullets, gx, gy, 76, nearBulletR2).map(packPlayerBullet);
+      const topHeals = collectNear(healPickups, gx, gy, 16, nearPickupR2);
+      const gearCap = 72 - topHeals.length;
+      const topGears = collectNear(gearPickups, gx, gy, gearCap, nearPickupR2);
+      const guestPickups = [...topHeals, ...topGears].map(p => ({
+        x: Math.round(p.x),
+        y: Math.round(p.y),
+        k: p.type
+      }));
+      const guestBeams = allBeams.length > 0
+        ? allBeams
+            .filter(b => Math.abs((b.x1 + b.x2) * 0.5 - gx) <= vHalfW + 180 && Math.abs((b.y1 + b.y2) * 0.5 - gy) <= vHalfH + 180)
+            .slice(-20)
             .map(b => ({
-              x: Math.round(b.x),
-              y: Math.round(b.y),
-              vx: Math.round(b.vx),
-              vy: Math.round(b.vy),
-              r: b.r,
+              x1: Math.round(b.x1),
+              y1: Math.round(b.y1),
+              x2: Math.round(b.x2),
+              y2: Math.round(b.y2),
+              w: b.width,
               c: b.color,
-              sub: b.isSub || undefined
+              a: r2(Math.max(0, b.life / Math.max(0.01, b.maxLife)))
             }))
-        : pkt.eBullets;
-      const guestPickups = (healPickups.length > 16 || gearPickups.length > 64)
-        ? (() => {
-            const topHeals = healPickups.length > 16
-              ? healPickups
-                  .slice()
-                  .sort((a, b) => ((a.x - gx) ** 2 + (a.y - gy) ** 2) - ((b.x - gx) ** 2 + (b.y - gy) ** 2))
-                  .slice(0, 16)
-              : healPickups;
-            const gearCap = 80 - topHeals.length;
-            const topGears = gearPickups.length > gearCap
-              ? gearPickups
-                  .slice()
-                  .sort((a, b) => ((a.x - gx) ** 2 + (a.y - gy) ** 2) - ((b.x - gx) ** 2 + (b.y - gy) ** 2))
-                  .slice(0, gearCap)
-              : gearPickups;
-            return [...topHeals, ...topGears].map(p => ({
-              x: Math.round(p.x),
-              y: Math.round(p.y),
-              k: p.type
-            }));
-          })()
-        : pkt.pickups;
+        : undefined;
+      const guestSlashes = allSlashes.length > 0
+        ? allSlashes
+            .filter(s => Math.abs(s.x - gx) <= vHalfW + s.range && Math.abs(s.y - gy) <= vHalfH + s.range)
+            .slice(-20)
+            .map(s => ({
+              x: Math.round(s.x),
+              y: Math.round(s.y),
+              ang: r2(s.angle),
+              rng: Math.round(s.range),
+              c: s.color,
+              a: r2(Math.max(0, s.life / Math.max(0.01, s.maxLife)))
+            }))
+        : undefined;
+      const guestBolts = allBolts.length > 0
+        ? allBolts
+            .filter(l => Math.abs((l.x1 + l.x2) * 0.5 - gx) <= vHalfW + 120 && Math.abs((l.y1 + l.y2) * 0.5 - gy) <= vHalfH + 120)
+            .slice(-20)
+            .map(l => ({
+              x1: Math.round(l.x1),
+              y1: Math.round(l.y1),
+              x2: Math.round(l.x2),
+              y2: Math.round(l.y2),
+              a: r2(Math.max(0, l.life / 0.16))
+            }))
+        : undefined;
       const guestFloats = pendingFloats.length > 0
         ? (() => {
             const near = pendingFloats.filter(ft => (ft.x - gx) ** 2 + (ft.y - gy) ** 2 <= 720 * 720);
@@ -4721,14 +4759,24 @@ export class GameScene extends Phaser.Scene {
               .map(ev => ({ k: ev.k, x: ev.x !== undefined ? Math.round(ev.x) : undefined, y: ev.y !== undefined ? Math.round(ev.y) : undefined }));
           })()
         : undefined;
-      coopNet.sendTo(rp.id, {
+      const guestPkt: NetStatePacket = {
         ...pkt,
         enemies: guestEnemies,
         eBullets: guestEBullets,
+        pBullets: guestPBullets,
         pickups: guestPickups,
+        beams: guestBeams && guestBeams.length > 0 ? guestBeams : undefined,
+        slashes: guestSlashes && guestSlashes.length > 0 ? guestSlashes : undefined,
+        bolts: guestBolts && guestBolts.length > 0 ? guestBolts : undefined,
         floats: guestFloats && guestFloats.length > 0 ? guestFloats : undefined,
         sfx: guestSfx && guestSfx.length > 0 ? guestSfx : undefined
-      });
+      };
+      // 战斗快照走不可靠高速通道，彻底消除队头阻塞
+      if (hostMode === 'playing') {
+        coopNet.sendStateTo(rp.id, guestPkt);
+      } else {
+        coopNet.sendTo(rp.id, guestPkt);
+      }
     }
   }
 
@@ -7337,7 +7385,28 @@ export class GameScene extends Phaser.Scene {
         ['自爆电容', 'warning', false, () => this.spawnEnemy('bomber', false, this.trainWave, 0)],
         ['护盾支援', 'info', false, () => this.spawnEnemy('shielder', false, this.trainWave, 0)],
         ['奥创雏形 (中Boss)', 'warning', true, () => this.spawnBoss(this.trainWave, 'mid')],
-        ['超级奥创 (大Boss)', 'danger', true, () => this.spawnBoss(this.trainWave, 'final')]
+        ['超级奥创 (大Boss)', 'danger', true, () => this.spawnBoss(this.trainWave, 'final')],
+        [
+          '一键生成 W40 全怪',
+          'danger',
+          true,
+          () => {
+            this.trainWave = 40;
+            this.enemies = [];
+            this.enemyBullets = [];
+            this.bossMissiles = [];
+            this.bossLasers = [];
+            this.bossEmpRings = [];
+            this.bossPylons = [];
+            this.empSlowTimer = 0;
+            const totalRegular = getHardEnemyCap(40, this.coopPlayerCount);
+            for (let i = 0; i < totalRegular; i++) {
+              this.spawnEnemy(undefined, false, 40, 0);
+            }
+            this.spawnBoss(40, 'final');
+            this.showWaveBanner(`训练压测 · W40 全部怪物 (${totalRegular} 只 + 大Boss)`, UI_THEME.accentRedHex);
+          }
+        ]
       ];
 
       const cols = 4;
@@ -9676,57 +9745,99 @@ export class GameScene extends Phaser.Scene {
           }
         }
         const gBeams = this.guestWeaponDrawSys.beams;
-        gBeams.length = 0;
         if (gs.beams) {
           for (let i = 0; i < gs.beams.length; i++) {
             const b = gs.beams[i];
-            gBeams.push({ x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2, width: b.w, color: b.c, life: b.a, maxLife: 1 });
+            let slot = gBeams[i];
+            if (!slot) {
+              slot = { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2, width: b.w, color: b.c, life: b.a, maxLife: 1 };
+              gBeams[i] = slot;
+            } else {
+              slot.x1 = b.x1; slot.y1 = b.y1; slot.x2 = b.x2; slot.y2 = b.y2;
+              slot.width = b.w; slot.color = b.c; slot.life = b.a; slot.maxLife = 1;
+            }
           }
+          gBeams.length = gs.beams.length;
+        } else {
+          gBeams.length = 0;
         }
         const gSlashes = this.guestWeaponDrawSys.slashes;
-        gSlashes.length = 0;
         if (gs.slashes) {
           for (let i = 0; i < gs.slashes.length; i++) {
             const s = gs.slashes[i];
-            gSlashes.push({ x: s.x, y: s.y, angle: s.ang, range: s.rng, color: s.c, life: s.a, maxLife: 1 });
+            let slot = gSlashes[i];
+            if (!slot) {
+              slot = { x: s.x, y: s.y, angle: s.ang, range: s.rng, color: s.c, life: s.a, maxLife: 1 };
+              gSlashes[i] = slot;
+            } else {
+              slot.x = s.x; slot.y = s.y; slot.angle = s.ang; slot.range = s.rng;
+              slot.color = s.c; slot.life = s.a; slot.maxLife = 1;
+            }
           }
+          gSlashes.length = gs.slashes.length;
+        } else {
+          gSlashes.length = 0;
         }
         const gBolts = this.guestWeaponDrawSys.lightnings;
-        gBolts.length = 0;
         if (gs.bolts) {
           for (let i = 0; i < gs.bolts.length; i++) {
             const l = gs.bolts[i];
-            gBolts.push({ x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, life: l.a * 0.16 });
+            let slot = gBolts[i];
+            if (!slot) {
+              slot = { x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, life: l.a * 0.16 };
+              gBolts[i] = slot;
+            } else {
+              slot.x1 = l.x1; slot.y1 = l.y1; slot.x2 = l.x2; slot.y2 = l.y2;
+              slot.life = l.a * 0.16;
+            }
           }
+          gBolts.length = gs.bolts.length;
+        } else {
+          gBolts.length = 0;
         }
         const guestBullets = this.guestWeaponDrawSys.bullets;
-        guestBullets.length = 0;
+        let bCount = 0;
         if (gs.pBullets) {
-          for (const pb of gs.pBullets) {
+          for (let i = 0; i < gs.pBullets.length; i++) {
+            const pb = gs.pBullets[i];
             const bx = pb.x + (pb.vx ?? 0) * exDt;
             const by = pb.y + (pb.vy ?? 0) * exDt;
             if (bx < vLeft - 48 || bx > vRight + 48 || by < vTop - 48 || by > vBottom + 48) continue;
-            guestBullets.push({
-              defId: (pb.k ?? 'repulsor') as WeaponId,
-              x: bx,
-              y: by,
-              vx: pb.vx ?? 0,
-              vy: pb.vy ?? 0,
-              dmg: 0,
-              isCrit: false,
-              color: pb.c ?? UI_THEME.accentCyan,
-              hexColor: '#38bdf8',
-              r: pb.r,
-              life: 1,
-              homing: false,
-              splash: 0,
-              pierce: 0,
-              hitSet: this.emptyHitSet,
-              isCluster: pb.cl,
-              isOverloaded: pb.ov
-            });
+            let slot = guestBullets[bCount];
+            if (!slot) {
+              slot = {
+                defId: (pb.k ?? 'repulsor') as WeaponId,
+                x: bx,
+                y: by,
+                vx: pb.vx ?? 0,
+                vy: pb.vy ?? 0,
+                dmg: 0,
+                isCrit: false,
+                color: pb.c ?? UI_THEME.accentCyan,
+                hexColor: '#38bdf8',
+                r: pb.r,
+                life: 1,
+                homing: false,
+                splash: 0,
+                pierce: 0,
+                hitSet: this.emptyHitSet,
+                isCluster: pb.cl,
+                isOverloaded: pb.ov
+              };
+              guestBullets[bCount] = slot;
+            } else {
+              slot.defId = (pb.k ?? 'repulsor') as WeaponId;
+              slot.x = bx; slot.y = by;
+              slot.vx = pb.vx ?? 0; slot.vy = pb.vy ?? 0;
+              slot.color = pb.c ?? UI_THEME.accentCyan;
+              slot.r = pb.r;
+              slot.isCluster = pb.cl;
+              slot.isOverloaded = pb.ov;
+            }
+            bCount += 1;
           }
         }
+        guestBullets.length = bCount;
         if (gs.orbitals && gs.orbitals.length > 0) {
           for (const os of gs.orbitals) {
             if (os.x < vLeft - os.r - 16 || os.x > vRight + os.r + 16 || os.y < vTop - os.r - 16 || os.y > vBottom + os.r + 16) continue;

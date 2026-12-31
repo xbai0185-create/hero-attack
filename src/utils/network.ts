@@ -556,7 +556,9 @@ class CoopNetworkManager {
 
   private peer: Peer | null = null;
   private hostConn: DataConnection | null = null;
+  private hostFastConn: DataConnection | null = null;
   private guestConns = new Map<string, DataConnection>();
+  private guestFastConns = new Map<string, DataConnection>();
   private lastSeenAt = new Map<string, number>();
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private roomLocked = false;
@@ -763,6 +765,35 @@ class CoopNetworkManager {
 
       peer.on('connection', (conn) => {
         const guestId = conn.peer;
+        // 第二条不可靠、无序高速通道（专门传 state 快照与 input，彻底消除队头阻塞）
+        if (conn.label === 'state') {
+          const attachFast = () => {
+            const prevFast = this.guestFastConns.get(guestId);
+            if (prevFast && prevFast !== conn) {
+              try { prevFast.close(); } catch { /* noop */ }
+            }
+            this.guestFastConns.set(guestId, conn);
+          };
+          conn.on('open', attachFast);
+          conn.on('data', (raw) => {
+            const msg = parseNetMessage(raw);
+            if (!msg) return;
+            if (msg.type === 'input') {
+              this.lastSeenAt.set(guestId, Date.now());
+              this.onMessage?.(msg, guestId);
+            }
+          });
+          const dropFast = () => {
+            if (this.guestFastConns.get(guestId) === conn) {
+              this.guestFastConns.delete(guestId);
+            }
+          };
+          conn.on('close', dropFast);
+          conn.on('error', dropFast);
+          if (conn.open) attachFast();
+          return;
+        }
+
         let joined = false;
 
         conn.on('open', () => {
@@ -853,6 +884,11 @@ class CoopNetworkManager {
           if (this.guestConns.get(guestId) === conn) {
             this.guestConns.delete(guestId);
           }
+          const fastConn = this.guestFastConns.get(guestId);
+          if (fastConn) {
+            this.guestFastConns.delete(guestId);
+            try { fastConn.close(); } catch { /* noop */ }
+          }
           if (joined) {
             this.players = this.players.filter(p => p.id !== guestId);
             this.broadcastLobby();
@@ -929,8 +965,26 @@ class CoopNetworkManager {
         this.myId = id;
         this.myName = playerName?.trim() || '队友';
         this.onStatus?.(`正在连接房间 ${code}…`);
-        const conn = peer.connect(`${ROOM_PREFIX}${code}`, { reliable: true });
+        const conn = peer.connect(`${ROOM_PREFIX}${code}`, { label: 'ctrl', reliable: true });
         this.hostConn = conn;
+
+        // 第二条不可靠、无序高速通道（类似 UDP），用于高频 state 快照与移动 input，彻底消除 W6+ 队头阻塞
+        const fastConn = peer.connect(`${ROOM_PREFIX}${code}`, { label: 'state', reliable: false });
+        this.hostFastConn = fastConn;
+        fastConn.on('data', (raw) => {
+          const msg = parseNetMessage(raw);
+          if (!msg) return;
+          if (msg.type === 'state') {
+            this.lastSeenAt.set('host', Date.now());
+            this.onMessage?.(msg);
+          }
+        });
+        fastConn.on('close', () => {
+          if (this.hostFastConn === fastConn) this.hostFastConn = null;
+        });
+        fastConn.on('error', () => {
+          if (this.hostFastConn === fastConn) this.hostFastConn = null;
+        });
 
         conn.on('open', () => {
           conn.send({
@@ -1078,9 +1132,19 @@ class CoopNetworkManager {
     if (conn?.open) conn.send(msg);
   }
 
-  public canSendStateTo(guestId: string, maxBufferedBytes = 145 * 1024): boolean {
-    if (this.role !== 'host') return false;
+  public sendStateTo(guestId: string, msg: NetStatePacket): void {
+    if (this.role !== 'host') return;
+    const fast = this.guestFastConns.get(guestId);
+    if (fast?.open) {
+      try { fast.send(msg); return; } catch { /* fallback below */ }
+    }
     const conn = this.guestConns.get(guestId);
+    if (conn?.open) conn.send(msg);
+  }
+
+  public canSendStateTo(guestId: string, maxBufferedBytes = 48 * 1024): boolean {
+    if (this.role !== 'host') return false;
+    const conn = this.guestFastConns.get(guestId) ?? this.guestConns.get(guestId);
     if (!conn?.open) return false;
     const dc = (conn as unknown as { dataChannel?: { bufferedAmount?: number } }).dataChannel;
     if (dc && typeof dc.bufferedAmount === 'number') {
@@ -1090,9 +1154,12 @@ class CoopNetworkManager {
   }
 
   public sendInput(mx: number, my: number): void {
-    if (this.role !== 'guest' || !this.hostConn?.open) return;
+    if (this.role !== 'guest') return;
     const pkt: RemoteInputPacket = { type: 'input', id: this.myId, mx, my };
-    this.hostConn.send(pkt);
+    if (this.hostFastConn?.open) {
+      try { this.hostFastConn.send(pkt); return; } catch { /* fallback below */ }
+    }
+    if (this.hostConn?.open) this.hostConn.send(pkt);
   }
 
   public sendAction(action: GuestActionMessage): boolean {
@@ -1119,8 +1186,12 @@ class CoopNetworkManager {
         } catch { /* noop */ }
       }
     }
+    this.guestFastConns.forEach(c => { try { c.close(); } catch { /* noop */ } });
+    this.guestFastConns.clear();
     this.guestConns.forEach(c => { try { c.close(); } catch { /* noop */ } });
     this.guestConns.clear();
+    try { this.hostFastConn?.close(); } catch { /* noop */ }
+    this.hostFastConn = null;
     try { this.hostConn?.close(); } catch { /* noop */ }
     this.hostConn = null;
     try { this.peer?.destroy(); } catch { /* noop */ }

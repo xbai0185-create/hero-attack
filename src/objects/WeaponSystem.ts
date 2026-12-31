@@ -96,6 +96,8 @@ export class WeaponSystem {
   public lightnings: LightningFx[] = [];
   public slashes: SlashFx[] = [];
   public beams: BeamFx[] = [];
+  private readonly boltPtsX = new Float64Array(6);
+  private readonly boltPtsY = new Float64Array(6);
 
   public reset(startWeapon: WeaponId = 'repulsor'): void {
     this.equipped = [{ defId: startWeapon, tier: 1, cd: 0, angle: 0, kick: 0, x: 0, y: 0, modules: [] }];
@@ -439,6 +441,13 @@ export class WeaponSystem {
 
     // 聚焦镭射 / 轨道炮光束（宽外层光晕 + 脉动中层 + 白炽内芯 + 炮口星芒 + 末端冲击环）
     for (const b of this.beams) {
+      if (useCull) {
+        const minX = b.x1 < b.x2 ? b.x1 : b.x2;
+        const maxX = b.x1 > b.x2 ? b.x1 : b.x2;
+        const minY = b.y1 < b.y2 ? b.y1 : b.y2;
+        const maxY = b.y1 > b.y2 ? b.y1 : b.y2;
+        if (maxX < vLeft - 60 || minX > vRight + 60 || maxY < vTop - 60 || minY > vBottom + 60) continue;
+      }
       const a = Math.max(0, b.life / b.maxLife);
       const pulse = 0.88 + Math.sin(nowT * 52 + b.x1 * 0.05) * 0.16;
       const dx = b.x2 - b.x1;
@@ -482,6 +491,10 @@ export class WeaponSystem {
 
     // 近战新月斩击（外层彩光 + 中层刃弧 + 内层白炽锋芒 + 拖影副弧 + 刀光星芒）
     for (const s of this.slashes) {
+      if (useCull) {
+        const pad = s.range + 40;
+        if (s.x < vLeft - pad || s.x > vRight + pad || s.y < vTop - pad || s.y > vBottom + pad) continue;
+      }
       const a = Math.max(0, s.life / s.maxLife);
       const ease = 1 - a;
       const rMain = s.range * (0.62 + ease * 0.22);
@@ -520,27 +533,39 @@ export class WeaponSystem {
     }
 
     // 闪电链（5段锯齿主电弧 + 外层琥珀辉光 + 白炽电芯 + 分叉副电弧 + 首尾电环）
+    const ptsX = this.boltPtsX;
+    const ptsY = this.boltPtsY;
     for (const l of this.lightnings) {
+      if (useCull) {
+        const minX = l.x1 < l.x2 ? l.x1 : l.x2;
+        const maxX = l.x1 > l.x2 ? l.x1 : l.x2;
+        const minY = l.y1 < l.y2 ? l.y1 : l.y2;
+        const maxY = l.y1 > l.y2 ? l.y1 : l.y2;
+        if (maxX < vLeft - 50 || minX > vRight + 50 || maxY < vTop - 50 || minY > vBottom + 50) continue;
+      }
       const alpha = Math.max(0, l.life / 0.16);
       const dx = l.x2 - l.x1;
       const dy = l.y2 - l.y1;
       const len = Math.hypot(dx, dy) || 1;
       const nx = -dy / len;
       const ny = dx / len;
-      const pts: [number, number][] = [[l.x1, l.y1]];
       const segs = 5;
+      ptsX[0] = l.x1;
+      ptsY[0] = l.y1;
       for (let i = 1; i < segs; i++) {
         const u = i / segs;
         const jitter = (Math.random() - 0.5) * 26;
-        pts.push([l.x1 + dx * u + nx * jitter, l.y1 + dy * u + ny * jitter]);
+        ptsX[i] = l.x1 + dx * u + nx * jitter;
+        ptsY[i] = l.y1 + dy * u + ny * jitter;
       }
-      pts.push([l.x2, l.y2]);
+      ptsX[segs] = l.x2;
+      ptsY[segs] = l.y2;
 
       const tracePts = (width: number, color: number, a: number): void => {
         g.lineStyle(width, color, a);
         g.beginPath();
-        g.moveTo(pts[0][0], pts[0][1]);
-        for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+        g.moveTo(ptsX[0], ptsY[0]);
+        for (let i = 1; i <= segs; i++) g.lineTo(ptsX[i], ptsY[i]);
         g.strokePath();
       };
       tracePts(10, 0xfacc15, alpha * 0.25);
@@ -548,16 +573,18 @@ export class WeaponSystem {
       tracePts(1.8, 0xffffff, alpha);
 
       // 分叉副电弧（从中间节点分出）
-      const mid = pts[Math.floor(pts.length / 2)];
+      const midIdx = 2;
+      const midX = ptsX[midIdx];
+      const midY = ptsY[midIdx];
       const branchAng = Math.atan2(dy, dx) + (Math.random() > 0.5 ? 0.65 : -0.65);
       const branchLen = Math.min(48, len * 0.34);
-      const bx1 = mid[0] + Math.cos(branchAng) * branchLen * 0.55 + (Math.random() - 0.5) * 10;
-      const by1 = mid[1] + Math.sin(branchAng) * branchLen * 0.55 + (Math.random() - 0.5) * 10;
-      const bx2 = mid[0] + Math.cos(branchAng) * branchLen;
-      const by2 = mid[1] + Math.sin(branchAng) * branchLen;
+      const bx1 = midX + Math.cos(branchAng) * branchLen * 0.55 + (Math.random() - 0.5) * 10;
+      const by1 = midY + Math.sin(branchAng) * branchLen * 0.55 + (Math.random() - 0.5) * 10;
+      const bx2 = midX + Math.cos(branchAng) * branchLen;
+      const by2 = midY + Math.sin(branchAng) * branchLen;
       g.lineStyle(2.2, 0xfef08a, alpha * 0.72);
       g.beginPath();
-      g.moveTo(mid[0], mid[1]);
+      g.moveTo(midX, midY);
       g.lineTo(bx1, by1);
       g.lineTo(bx2, by2);
       g.strokePath();
