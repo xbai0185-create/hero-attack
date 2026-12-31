@@ -419,6 +419,7 @@ export interface GameOverData {
   gears: number;
   endless: boolean;
   difficulty?: DifficultyId;
+  heroId?: string;
   bestWave?: number;
   isNewRecord?: boolean;
 }

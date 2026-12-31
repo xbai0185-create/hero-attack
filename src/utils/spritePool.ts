@@ -66,7 +66,7 @@ export class SpritePool {
     rotation = 0
   ): Phaser.GameObjects.Sprite {
     const spr = this.draw(textureKey, x, y, scaleX, scaleY, alpha, flashColor, rotation);
-    spr.setTintFill(flashColor);
+    spr.setTintFill();
     return spr;
   }
 

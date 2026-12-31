@@ -982,10 +982,10 @@ export function saveBestWave(wave: number): boolean {
   if (normalized <= prev) return false;
   try {
     localStorage.setItem(BEST_WAVE_KEY, String(normalized));
+    return true;
   } catch {
-    // 忽略受限环境下的存储错误
+    return false;
   }
-  return true;
 }
 
 export function resetBestWave(): void {

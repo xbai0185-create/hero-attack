@@ -98,6 +98,7 @@ import {
   getWeaponShopTierTable
 } from '../utils/constants';
 import { BAKED_TEX } from '../utils/bakedTextures';
+import { EnemyTargetDirector } from '../systems/EnemyTargetDirector';
 import { SpritePool } from '../utils/spritePool';
 import {
   createIndustrialButton,
@@ -161,6 +162,7 @@ interface RemotePlayerState {
   pickedUpgrades: Array<{ name: string; desc: string; tier: WeaponTier }>;
   activeCd: number;
   activeBuffTimer: number;
+  hammerSlamTimer: number;
   staticCharge: number;
   frostTrailTimer: number;
   bubbleCount: number;
@@ -232,10 +234,10 @@ export class GameScene extends Phaser.Scene {
   private gearText!: Phaser.GameObjects.Text;
   private heroHudText!: Phaser.GameObjects.Text;
   private frostTrails: Array<{ x: number; y: number; r: number; life: number; maxLife: number }> = [];
-  private shadowDecoys: Array<{ x: number; y: number; life: number; maxLife: number; isClone: boolean; fireTimer: number }> = [];
+  private shadowDecoys: Array<{ x: number; y: number; life: number; maxLife: number; isClone: boolean; fireTimer: number; ownerId?: string }> = [];
   private blackHoles: Array<{ x: number; y: number; r: number; life: number; maxLife: number; tickTimer: number; isAnchor?: boolean; anchorDmg?: number }> = [];
   private orbitalStrikes: Array<{ x: number; y: number; r: number; delay: number; maxDelay: number; dmg: number; isCrit: boolean; color: number; weaponRef?: EquippedWeapon; weaponTier?: number }> = [];
-  private techTurrets: Array<{ x: number; y: number; life: number; maxLife: number; fireTimer: number; angle: number }> = [];
+  private techTurrets: Array<{ x: number; y: number; life: number; maxLife: number; fireTimer: number; angle: number; ownerId?: string }> = [];
   private goldenPopcorns: Array<{ x: number; y: number; life: number }> = [];
   private scrapHitCds = new Map<Enemy, number>();
   private lastRightTapAt = 0;
@@ -320,7 +322,8 @@ export class GameScene extends Phaser.Scene {
   private coopRole: CoopRole = 'solo';
   private coopPlayerCount = 1;
   private remotePlayers: RemotePlayerState[] = [];
-  private enemyTargets = new WeakMap<Enemy, { targetId: string; lockTimer: number; threats: Map<string, number> }>();
+  private readonly enemyTargetDirector = new EnemyTargetDirector();
+  private readonly enemyTargetScratch = { x: 0, y: 0 };
   private coopAvatarCache = new Map<string, Player>();
   private guestWeaponDrawSys = new WeaponSystem();
   private guestRenderer = new GuestRenderer();
@@ -444,7 +447,7 @@ export class GameScene extends Phaser.Scene {
     this.guestReqSeq = 0;
     this.guestPrepRenderedKey = '';
     this.remotePlayers = [];
-    this.enemyTargets = new WeakMap();
+    this.enemyTargetDirector.reset();
     this.coopAvatarCache.clear();
     this.guestRenderer.clear();
     this.guestEnemyCache.clear();
@@ -496,6 +499,7 @@ export class GameScene extends Phaser.Scene {
           pickedUpgrades: [],
           activeCd: 0,
           activeBuffTimer: 0,
+          hammerSlamTimer: 0,
           staticCharge: 0,
           frostTrailTimer: 0,
           bubbleCount: 0,
@@ -655,6 +659,40 @@ export class GameScene extends Phaser.Scene {
             }
             if (typeof me.activeCd === 'number') {
               this.player.activeCd = me.activeCd;
+            }
+            if (typeof me.activeBuff === 'number') {
+              this.player.activeBuffTimer = me.activeBuff;
+            }
+            if (typeof me.hammerSlam === 'number') {
+              this.player.hammerSlamTimer = me.hammerSlam;
+            }
+            if (typeof me.staticCharge === 'number') {
+              this.player.staticCharge = me.staticCharge;
+            }
+            if (typeof me.turretActive === 'boolean') {
+              this.player.turretActive = me.turretActive;
+            }
+            if (typeof me.barrierReady === 'boolean') {
+              this.player.mysticBarrierReady = me.barrierReady;
+            }
+            if (typeof me.barrierCd === 'number') {
+              this.player.mysticBarrierTimer = me.barrierCd;
+            }
+            if (typeof me.popcornCount === 'number') {
+              this.player.popcornGearCount = me.popcornCount;
+            }
+            if (typeof me.starStacks === 'number') {
+              this.player.starStacks = me.starStacks;
+            }
+            if (typeof me.bubbleCount === 'number') {
+              this.player.bubbleCount = me.bubbleCount;
+            } else if (me.characterId === 'bubble_keeper') {
+              this.player.bubbleCount = 0;
+            }
+            if (typeof me.scrapCount === 'number') {
+              this.player.magnetScrapCount = me.scrapCount;
+            } else if (me.characterId === 'magnet_miner') {
+              this.player.magnetScrapCount = 0;
             }
             if (typeof me.kills === 'number') {
               this.killsTotal = me.kills;
@@ -2952,9 +2990,13 @@ export class GameScene extends Phaser.Scene {
     }
 
     if (this.mode === 'playing') {
+      // Hit-stop is a local impact effect. Once the host is downed, keeping it
+      // global freezes every guest's weapon and active-skill simulation too.
+      const hostDowned = this.coopRole === 'host' && this.localDowned;
+      if (hostDowned) this.hitStopTimer = 0;
       if (this.coopRole === 'guest') {
         this.stepGuestInput(dt);
-      } else if (this.hitStopTimer > 0) {
+      } else if (this.hitStopTimer > 0 && !hostDowned) {
         this.hitStopTimer = Math.max(0, this.hitStopTimer - dt);
       } else {
         this.stepGameplay(dt);
@@ -3127,100 +3169,19 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  /** M3.2 累加精英怪/Boss 伤害仇恨（仅联机房主且存在远程玩家时启用） */
+  /** M3.2 由独立目标导演维护多玩家仇恨与锁定目标 */
   private addEnemyThreat(e: Enemy, attackerId: string, amount: number): void {
-    if (this.coopRole !== 'host' || this.remotePlayers.length === 0 || amount <= 0) return;
-    if (e.type !== 'boss' && e.type !== 'tank' && e.type !== 'shielder') return;
-    let state = this.enemyTargets.get(e);
-    if (!state) {
-      state = { targetId: attackerId, lockTimer: 0, threats: new Map<string, number>() };
-      this.enemyTargets.set(e, state);
-    }
-    state.threats.set(attackerId, (state.threats.get(attackerId) ?? 0) + amount);
+    if (this.coopRole !== 'host' || this.remotePlayers.length === 0) return;
+    this.enemyTargetDirector.addThreat(e, attackerId, amount);
   }
 
-  /** M3.2 多目标仇恨选择（普通怪最近距离 + 精英/Boss 伤害仇恨与衰减，含锁定时间与迟滞防抖动） */
   private pickEnemyTarget(e: Enemy, dt: number): { x: number; y: number } {
-    if (this.coopRole !== 'host' || this.remotePlayers.length === 0) {
-      return { x: this.player.x, y: this.player.y };
-    }
-    const candidates: Array<{ id: string; x: number; y: number; dist: number; score: number }> = [];
-    if (!this.localDowned) {
-      candidates.push({
-        id: 'host',
-        x: this.player.x,
-        y: this.player.y,
-        dist: Math.hypot(this.player.x - e.x, this.player.y - e.y),
-        score: 0
-      });
-    }
-    for (const rp of this.remotePlayers) {
-      if (!rp.downed) {
-        candidates.push({
-          id: rp.id,
-          x: rp.x,
-          y: rp.y,
-          dist: Math.hypot(rp.x - e.x, rp.y - e.y),
-          score: 0
-        });
-      }
-    }
-    if (candidates.length === 0) {
-      return { x: this.player.x, y: this.player.y };
-    }
-
-    const isBoss = e.type === 'boss';
-    const isElite = isBoss || e.type === 'tank' || e.type === 'shielder';
-    let state = this.enemyTargets.get(e);
-    if (!state) {
-      state = { targetId: candidates[0].id, lockTimer: 0, threats: new Map<string, number>() };
-      this.enemyTargets.set(e, state);
-    }
-
-    if (isElite && state.threats.size > 0) {
-      const decay = Math.exp(-0.18 * dt);
-      for (const [id, val] of state.threats) {
-        const nextVal = val * decay;
-        if (nextVal < 0.5) state.threats.delete(id);
-        else state.threats.set(id, nextVal);
-      }
-    }
-
-    if (isElite) {
-      const threatWeight = isBoss ? 1.0 : 0.85;
-      const distBonusWeight = isBoss ? 0.25 : 0.45;
-      for (const c of candidates) {
-        const threat = state.threats.get(c.id) ?? 0;
-        const proxBonus = Math.max(0, 650 - c.dist) * distBonusWeight;
-        c.score = threat * threatWeight + proxBonus;
-      }
-      candidates.sort((a, b) => b.score - a.score);
-    } else {
-      candidates.sort((a, b) => a.dist - b.dist);
-    }
-
-    const best = candidates[0];
-    const lockDuration = isBoss ? 2.0 : isElite ? 1.5 : 1.2;
-    const switchHysteresis = isBoss ? 150 : 120;
-
-    state.lockTimer = Math.max(0, state.lockTimer - dt);
-    const current = candidates.find(c => c.id === state.targetId);
-    if (current) {
-      if (state.lockTimer > 0) {
-        return { x: current.x, y: current.y };
-      }
-      if (isElite) {
-        if (best.score < current.score * 1.18 + 15) {
-          return { x: current.x, y: current.y };
-        }
-      } else if (best.dist + switchHysteresis >= current.dist) {
-        return { x: current.x, y: current.y };
-      }
-    }
-
-    state.targetId = best.id;
-    state.lockTimer = lockDuration;
-    return { x: best.x, y: best.y };
+    return this.enemyTargetDirector.pick(
+      e,
+      dt,
+      { id: 'host', x: this.player.x, y: this.player.y, downed: this.localDowned },
+      this.remotePlayers
+    );
   }
 
   /** M3.3 房主权威驱动每位远程玩家的完整武器系统：与房主共用同一套武器、模块、协同与弹道逻辑 */
@@ -3448,6 +3409,7 @@ export class GameScene extends Phaser.Scene {
         if (first) rp.processedReqIds.delete(first);
       }
       this.activateRemoteHeroSkill(rp);
+      this.broadcastCoopSnapshot();
       return;
     }
 
@@ -3675,7 +3637,8 @@ export class GameScene extends Phaser.Scene {
         life: cfg.turretDuration,
         maxLife: cfg.turretDuration,
         fireTimer: 0.12,
-        angle: 0
+        angle: 0,
+        ownerId: rp.id
       });
       this.queueCoopFloat(rp.x, rp.y - 46, '🤖哨戒炮塔部署!', '#f97316', 17, true, true);
       return;
@@ -3687,6 +3650,8 @@ export class GameScene extends Phaser.Scene {
       const heal = cfg.activeHeal;
       rp.hp = Math.min(rp.maxHp, rp.hp + heal);
       rp.shield = rp.maxShield;
+      rp.mysticBarrierReady = true;
+      rp.mysticBarrierTimer = 0;
       this.queueCoopSfx('shield', rp.x, rp.y, rp.id, true);
       this.killRings.push({ x: rp.x, y: rp.y, rStart: 16, rEnd: cfg.activeFreezeRadius, life: 0.38, maxLife: 0.38, color: 0x10b981, lineW: 5, alpha: 0.9 });
       for (const e of this.enemies) {
@@ -3702,6 +3667,7 @@ export class GameScene extends Phaser.Scene {
     if (id === 'thunder_bean') {
       const cfg = HERO_PASSIVE_CONFIG.thunder_bean;
       rp.activeCd = cfg.activeCooldown;
+      rp.hammerSlamTimer = cfg.hammerSlamDuration;
       const r = cfg.slamRadius;
       const dmg = Math.round((cfg.slamDmgBase + this.wave * 4.5) * dmgScale);
       const hx = rp.x + rp.facing * 48;
@@ -3709,6 +3675,7 @@ export class GameScene extends Phaser.Scene {
       this.queueCoopSfx('boom', rp.x, rp.y, rp.id, true);
       this.queueCoopSfx('zap', rp.x, rp.y, rp.id, true);
       this.killRings.push({ x: rp.x, y: rp.y, rStart: 18, rEnd: r, life: 0.68, maxLife: 0.68, color: 0x38bdf8, lineW: 6, alpha: 0.9 });
+      this.weaponSys.spawnParticles(hx, hy, 0x38bdf8, 22, 260);
       for (let i = 0; i < 6; i++) {
         const ang = (Math.PI * 2 * i) / 6 + Math.random() * 0.25;
         rp.weaponSys.lightnings.push({
@@ -3786,9 +3753,13 @@ export class GameScene extends Phaser.Scene {
     if (id === 'bubble_keeper') {
       const cfg = HERO_PASSIVE_CONFIG.bubble_keeper;
       rp.activeCd = cfg.activeCooldown;
-      const dmg = Math.round((cfg.activeBaseDmg + this.wave * 3.5) * dmgScale);
+      const count = rp.bubbleCount;
+      rp.bubbleCount = 0;
+      const bonus = count * cfg.activePerBubbleDmg;
+      const dmg = Math.round((cfg.activeBaseDmg + bonus + this.wave * 3.5) * dmgScale);
       this.queueCoopSfx('boom', rp.x, rp.y, rp.id, true);
       this.killRings.push({ x: rp.x, y: rp.y, rStart: 18, rEnd: cfg.activeRadius, life: 0.42, maxLife: 0.42, color: 0xe879f9, lineW: 6, alpha: 0.9 });
+      this.killRings.push({ x: rp.x, y: rp.y, rStart: 10, rEnd: cfg.activeRadius * 0.72, life: 0.34, maxLife: 0.34, color: 0x38bdf8, lineW: 4, alpha: 0.85 });
       for (const e of this.enemies) {
         if (e.hp <= 0 || e.spawnWarn > 0) continue;
         if (Math.hypot(e.x - rp.x, e.y - rp.y) <= cfg.activeRadius + e.r) {
@@ -3796,7 +3767,7 @@ export class GameScene extends Phaser.Scene {
           this.damageEnemy(e, dmg, false, 0, 0, e.x, e.y, 0xbae6fd);
         }
       }
-      this.queueCoopFloat(rp.x, rp.y - 48, '○ 泡泡大爆仓!', '#e879f9', 18, true, true);
+      this.queueCoopFloat(rp.x, rp.y - 48, `○ 泡泡大爆仓 ×${count}!`, '#e879f9', 18, true, true);
       return;
     }
 
@@ -3814,7 +3785,8 @@ export class GameScene extends Phaser.Scene {
           life: cfg.cloneDuration,
           maxLife: cfg.cloneDuration,
           isClone: true,
-          fireTimer: 0.15
+          fireTimer: 0.15,
+          ownerId: rp.id
         });
       }
       this.queueCoopFloat(rp.x, rp.y - 48, '✦ 千影乱舞!', '#a855f7', 18, true, true);
@@ -3825,22 +3797,8 @@ export class GameScene extends Phaser.Scene {
       const cfg = HERO_PASSIVE_CONFIG.magnet_miner;
       rp.activeCd = cfg.activeCooldown;
       rp.magnetVortexTimer = cfg.vortexDuration;
-      const r = cfg.vortexRadius;
-      const dmg = Math.round((cfg.endBlastDmg + this.wave * 3) * dmgScale);
       this.queueCoopSfx('zap', rp.x, rp.y, rp.id, true);
-      this.killRings.push({ x: rp.x, y: rp.y, rStart: 16, rEnd: r, life: 0.42, maxLife: 0.42, color: 0xfacc15, lineW: 5, alpha: 0.9 });
-      for (const e of this.enemies) {
-        if (e.hp <= 0 || e.spawnWarn > 0) continue;
-        const dx = e.x - rp.x;
-        const dy = e.y - rp.y;
-        const d = Math.hypot(dx, dy);
-        if (d <= r + e.r) {
-          const nx = d > 0.001 ? dx / d : 1;
-          const ny = d > 0.001 ? dy / d : 0;
-          this.damageEnemy(e, dmg, false, nx * cfg.endBlastKnockback, ny * cfg.endBlastKnockback, e.x, e.y, 0xfacc15);
-        }
-      }
-      this.queueCoopFloat(rp.x, rp.y - 48, '◎ 磁暴脉冲!', '#facc15', 18, true, true);
+      this.queueCoopFloat(rp.x, rp.y - 48, '◎ 磁暴吸尘器!', '#facc15', 18, true, true);
       return;
     }
 
@@ -3990,7 +3948,7 @@ export class GameScene extends Phaser.Scene {
       rp.decoyTimer -= dt;
       if (rp.decoyTimer <= 0) {
         rp.decoyTimer = sCfg.decoyInterval;
-        this.shadowDecoys.push({ x: rp.x, y: rp.y, life: sCfg.decoyDuration, maxLife: sCfg.decoyDuration, isClone: false, fireTimer: 99 });
+        this.shadowDecoys.push({ x: rp.x, y: rp.y, life: sCfg.decoyDuration, maxLife: sCfg.decoyDuration, isClone: false, fireTimer: 99, ownerId: rp.id });
       }
       return;
     }
@@ -4043,14 +4001,70 @@ export class GameScene extends Phaser.Scene {
         }
       }
       if (rp.magnetVortexTimer > 0) {
+        const vRad = mCfg.vortexRadius;
         for (const pk of this.pickups) {
           if (pk.life <= 0) continue;
           const dx = rp.x - pk.x;
           const dy = rp.y - pk.y;
           const d = Math.hypot(dx, dy);
-          if (d > 10 && d <= mCfg.vortexRadius) {
+          if (d > 10 && d <= vRad) {
             pk.x += (dx / d) * 320 * dt;
             pk.y += (dy / d) * 320 * dt;
+          }
+        }
+        for (const e of this.enemies) {
+          if (e.hp <= 0 || e.spawnWarn > 0) continue;
+          const dx = rp.x - e.x;
+          const dy = rp.y - e.y;
+          const d = Math.hypot(dx, dy);
+          if (d > 24 && d <= vRad + e.r) {
+            const pull = (e.type === 'boss' ? 85 : 190) * dt;
+            e.x += (dx / d) * pull;
+            e.y += (dy / d) * pull;
+          }
+        }
+        for (const eb of this.enemyBullets) {
+          if (eb.life <= 0) continue;
+          if (Math.hypot(eb.x - rp.x, eb.y - rp.y) <= vRad) {
+            eb.life = 0;
+            let target: Enemy | null = null;
+            for (const en of this.enemies) {
+              if (en.hp > 0 && en.spawnWarn <= 0) { target = en; break; }
+            }
+            const ang = target ? Math.atan2(target.y - rp.y, target.x - rp.x) : Math.random() * Math.PI * 2;
+            rp.weaponSys.bullets.push({
+              defId: 'repulsor',
+              x: rp.x,
+              y: rp.y,
+              vx: Math.cos(ang) * 520,
+              vy: Math.sin(ang) * 520,
+              dmg: Math.round((mCfg.reflectedDmg + this.wave * 1.5) * dmgScale),
+              color: 0xd1d5db,
+              hexColor: '#d1d5db',
+              life: 1.1,
+              pierce: 0,
+              splash: 0,
+              isCrit: false,
+              r: 6,
+              homing: false,
+              hitSet: new Set()
+            });
+          }
+        }
+        if (rp.magnetVortexTimer - dt <= 0) {
+          const blastDmg = Math.round((mCfg.endBlastDmg + this.wave * 3) * dmgScale);
+          this.queueCoopSfx('boom', rp.x, rp.y, rp.id, true);
+          this.killRings.push({ x: rp.x, y: rp.y, rStart: 16, rEnd: vRad, life: 0.36, maxLife: 0.36, color: 0xc084fc, lineW: 5, alpha: 0.9 });
+          for (const e of this.enemies) {
+            if (e.hp <= 0 || e.spawnWarn > 0) continue;
+            const dx = e.x - rp.x;
+            const dy = e.y - rp.y;
+            const d = Math.hypot(dx, dy);
+            if (d <= vRad + e.r) {
+              const nx = d > 0.001 ? dx / d : 1;
+              const ny = d > 0.001 ? dy / d : 0;
+              this.damageEnemy(e, blastDmg, false, nx * mCfg.endBlastKnockback, ny * mCfg.endBlastKnockback, e.x, e.y, 0xc084fc);
+            }
           }
         }
       }
@@ -4112,6 +4126,7 @@ export class GameScene extends Phaser.Scene {
       if (rp.hurtFlash > 0) rp.hurtFlash = Math.max(0, rp.hurtFlash - dt);
       if (rp.activeCd > 0) rp.activeCd = Math.max(0, rp.activeCd - dt);
       if (rp.activeBuffTimer > 0) rp.activeBuffTimer = Math.max(0, rp.activeBuffTimer - dt);
+      if (rp.hammerSlamTimer > 0) rp.hammerSlamTimer = Math.max(0, rp.hammerSlamTimer - dt);
       if (rp.downed) {
         rp.walkPhase = 0;
         rp.weaponSys.updateFx(dt);
@@ -4311,8 +4326,13 @@ export class GameScene extends Phaser.Scene {
 
     this.netSeq += 1;
     const r2 = (n: number) => Math.round(n * 100) / 100;
-    const bosses = this.enemies.filter(e => e.type === 'boss');
-    const nonBosses = this.enemies.filter(e => e.type !== 'boss');
+    const bosses: Enemy[] = [];
+    const nonBosses: Enemy[] = [];
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.type === 'boss') bosses.push(e);
+      else nonBosses.push(e);
+    }
     const packEnemy = (e: Enemy) => {
       const out: NetSnapshotEnemy = {
         t: e.type,
@@ -4402,24 +4422,27 @@ export class GameScene extends Phaser.Scene {
       return out;
     };
 
-    const healPickups = this.pickups.filter(p => p.type === 'heal');
-    const gearPickups = this.pickups.filter(p => p.type !== 'heal');
-    const allPBullets = [
-      ...this.weaponSys.bullets,
-      ...this.remotePlayers.flatMap(rp => rp.weaponSys.bullets)
-    ];
-    const allBeams = [
-      ...this.weaponSys.beams.slice(-10),
-      ...this.remotePlayers.flatMap(rp => rp.weaponSys.beams.slice(-10))
-    ];
-    const allSlashes = [
-      ...this.weaponSys.slashes.slice(-10),
-      ...this.remotePlayers.flatMap(rp => rp.weaponSys.slashes.slice(-10))
-    ];
-    const allBolts = [
-      ...this.weaponSys.lightnings.slice(-12),
-      ...this.remotePlayers.flatMap(rp => rp.weaponSys.lightnings.slice(-12))
-    ];
+    const healPickups: Pickup[] = [];
+    const gearPickups: Pickup[] = [];
+    for (let i = 0; i < this.pickups.length; i++) {
+      const pk = this.pickups[i];
+      if (pk.type === 'heal') healPickups.push(pk);
+      else gearPickups.push(pk);
+    }
+    const allPBullets = this.weaponSys.bullets.slice();
+    const allBeams = this.weaponSys.beams.slice(-10);
+    const allSlashes = this.weaponSys.slashes.slice(-10);
+    const allBolts = this.weaponSys.lightnings.slice(-12);
+    for (let i = 0; i < this.remotePlayers.length; i++) {
+      const rws = this.remotePlayers[i].weaponSys;
+      for (let j = 0; j < rws.bullets.length; j++) allPBullets.push(rws.bullets[j]);
+      const bStart = Math.max(0, rws.beams.length - 10);
+      for (let j = bStart; j < rws.beams.length; j++) allBeams.push(rws.beams[j]);
+      const sStart = Math.max(0, rws.slashes.length - 10);
+      for (let j = sStart; j < rws.slashes.length; j++) allSlashes.push(rws.slashes[j]);
+      const lStart = Math.max(0, rws.lightnings.length - 12);
+      for (let j = lStart; j < rws.lightnings.length; j++) allBolts.push(rws.lightnings[j]);
+    }
     const hasGuests = this.remotePlayers.length > 0;
     const baseEnemies = hasGuests
       ? []
@@ -4463,6 +4486,8 @@ export class GameScene extends Phaser.Scene {
           gears: this.gears,
           pendingLevelUps: includePrep ? this.pendingLevelUps : undefined,
           shopReady: includePrep ? (effectiveMode === 'shop') : undefined,
+          activeBuff: this.player.activeBuffTimer > 0 ? r2(this.player.activeBuffTimer) : undefined,
+          hammerSlam: this.player.hammerSlamTimer > 0 ? r2(this.player.hammerSlamTimer) : undefined,
           scrapCount: this.player.characterId === 'magnet_miner' && this.player.magnetScrapCount > 0 ? this.player.magnetScrapCount : undefined,
           scrapPow: this.player.characterId === 'magnet_miner' && this.player.magnetVortexTimer > 0 ? true : undefined,
           bubbleCount: this.player.characterId === 'bubble_keeper' && this.player.bubbleCount > 0 ? this.player.bubbleCount : undefined,
@@ -4511,6 +4536,14 @@ export class GameScene extends Phaser.Scene {
           moduleInventory: includePrep ? [...rp.weaponSys.moduleInventory] : undefined,
           pickedUpgrades: includePrep ? [...rp.pickedUpgrades] : undefined,
           activeCd: r2(rp.activeCd),
+          activeBuff: rp.activeBuffTimer > 0 ? r2(rp.activeBuffTimer) : undefined,
+          hammerSlam: rp.hammerSlamTimer > 0 ? r2(rp.hammerSlamTimer) : undefined,
+          staticCharge: rp.characterId === 'thunder_bean' && rp.staticCharge > 0 ? Math.round(rp.staticCharge) : undefined,
+          turretActive: rp.characterId === 'heavy_cannon' && rp.turretActive ? true : undefined,
+          barrierReady: rp.characterId === 'mystic_doc' ? rp.mysticBarrierReady : undefined,
+          barrierCd: rp.characterId === 'mystic_doc' && !rp.mysticBarrierReady ? r2(rp.mysticBarrierTimer) : undefined,
+          popcornCount: rp.characterId === 'popcorn_chef' && rp.popcornGearCount > 0 ? rp.popcornGearCount : undefined,
+          starStacks: rp.characterId === 'star_seer' && rp.starStacks > 0 ? rp.starStacks : undefined,
           scrapCount: rp.characterId === 'magnet_miner' && rp.magnetScrapCount > 0 ? rp.magnetScrapCount : undefined,
           scrapPow: rp.characterId === 'magnet_miner' && rp.magnetVortexTimer > 0 ? true : undefined,
           bubbleCount: rp.characterId === 'bubble_keeper' && rp.bubbleCount > 0 ? rp.bubbleCount : undefined,
@@ -4729,7 +4762,7 @@ export class GameScene extends Phaser.Scene {
               y1: Math.round(l.y1),
               x2: Math.round(l.x2),
               y2: Math.round(l.y2),
-              a: r2(Math.max(0, l.life / 0.16))
+              a: r2(clamp(l.life / 0.16, 0, 1))
             }))
         : undefined;
       const guestFloats = pendingFloats.length > 0
@@ -4997,18 +5030,24 @@ export class GameScene extends Phaser.Scene {
           }
         }
       }
+    }
 
+      // 共享战场技能实体与 DoT 更新：即使房主倒地，只要对局仍在进行，存活客机的技能依然正常生效
+      const up = this.player.coreUpgradeLevel;
       // 更新影子替身与分身
       if (this.shadowDecoys.length > 0) {
         const sCfg = HERO_PASSIVE_CONFIG.shadow_trickster;
-        const dmgScale = Math.max(0.25, 1 + this.player.stats.dmgPct / 100);
+        const hostDmgScale = Math.max(0.25, 1 + this.player.stats.dmgPct / 100);
         for (let i = this.shadowDecoys.length - 1; i >= 0; i--) {
           const dc = this.shadowDecoys[i];
+          const ownerRp = dc.ownerId ? this.remotePlayers.find(p => p.id === dc.ownerId) : undefined;
+          const dmgScale = ownerRp ? Math.max(0.25, 1 + ownerRp.stats.dmgPct / 100) : hostDmgScale;
+          const dcUp = ownerRp ? 0 : up;
           dc.life -= dt;
           if (dc.isClone) {
             dc.fireTimer -= dt;
             if (dc.fireTimer <= 0) {
-              dc.fireTimer = up >= 3 ? sCfg.cloneFireIntervalUpgraded : sCfg.cloneFireInterval;
+              dc.fireTimer = dcUp >= 3 ? sCfg.cloneFireIntervalUpgraded : sCfg.cloneFireInterval;
               let best: Enemy | null = null;
               let bestD = 420;
               for (const e of this.enemies) {
@@ -5018,8 +5057,9 @@ export class GameScene extends Phaser.Scene {
               }
               if (best) {
                 const ang = Math.atan2(best.y - dc.y, best.x - dc.x);
-                const shotDmg = Math.round(((up >= 3 ? sCfg.cloneShotDmgUpgraded : sCfg.cloneShotDmg) + this.wave * 1.6) * dmgScale);
-                this.weaponSys.bullets.push({
+                const shotDmg = Math.round(((dcUp >= 3 ? sCfg.cloneShotDmgUpgraded : sCfg.cloneShotDmg) + this.wave * 1.6) * dmgScale);
+                const wsTarget = ownerRp ? ownerRp.weaponSys : this.weaponSys;
+                wsTarget.bullets.push({
                   defId: 'arc',
                   x: dc.x,
                   y: dc.y,
@@ -5148,7 +5188,7 @@ export class GameScene extends Phaser.Scene {
         const gp = this.goldenPopcorns[i];
         gp.life -= dt;
         const pcCfg = HERO_PASSIVE_CONFIG.popcorn_chef;
-        if (Math.hypot(this.player.x - gp.x, this.player.y - gp.y) <= 34) {
+        if (!this.localDowned && Math.hypot(this.player.x - gp.x, this.player.y - gp.y) <= 34) {
           this.player.stats.hp = Math.min(this.player.stats.maxHp, this.player.stats.hp + pcCfg.goldenHeal);
           this.player.activeCd = Math.max(0, this.player.activeCd - pcCfg.goldenCdReduce);
           this.spawnText(this.player.x, this.player.y - 36, `+${pcCfg.goldenHeal}生命 -1sCD`, '#facc15', 14, true);
@@ -5218,21 +5258,25 @@ export class GameScene extends Phaser.Scene {
         if (bestE) {
           tr.angle = Math.atan2(bestE.y - tr.y, bestE.x - tr.x);
           if (tr.fireTimer <= 0) {
-            const up = this.player.coreUpgradeLevel;
+            const ownerRp = tr.ownerId ? this.remotePlayers.find(p => p.id === tr.ownerId) : undefined;
+            const ownerStats = ownerRp ? ownerRp.stats : this.player.stats;
+            const up = ownerRp ? 0 : this.player.coreUpgradeLevel;
             tr.fireTimer = up >= 1 ? tCfg.turretFireIntervalUpgraded : tCfg.turretFireInterval;
-            const dmgScale = Math.max(0.25, 1 + this.player.stats.dmgPct / 100);
+            const dmgScale = Math.max(0.25, 1 + ownerStats.dmgPct / 100);
             const tDmg = Math.max(1, Math.round((tCfg.turretDmgBase + this.wave * 2) * dmgScale));
-            const isCrit = Math.random() * 100 < this.player.stats.crit;
+            const isCrit = Math.random() * 100 < ownerStats.crit;
             const finalDmg = isCrit ? Math.round(tDmg * 1.85) : tDmg;
             const dirX = Math.cos(tr.angle);
             const dirY = Math.sin(tr.angle);
             const len = up >= 3 ? tCfg.turretRange : Math.min(tCfg.turretRange, bestD + 14);
-            this.weaponSys.beams.push({
+            const wsTarget = ownerRp ? ownerRp.weaponSys : this.weaponSys;
+            wsTarget.beams.push({
               x1: tr.x + dirX * 18, y1: tr.y + dirY * 18,
               x2: tr.x + dirX * len, y2: tr.y + dirY * len,
               width: up >= 3 ? 6 : 4, color: up >= 3 ? 0xf97316 : 0x38bdf8, life: 0.1, maxLife: 0.1
             });
-            sound.laser();
+            if (ownerRp) this.queueCoopSfx('laser', tr.x, tr.y, ownerRp.id, true);
+            else sound.laser();
             if (up >= 3) {
               for (const e of this.enemies) {
                 if (e.hp <= 0 || e.spawnWarn > 0) continue;
@@ -5277,7 +5321,6 @@ export class GameScene extends Phaser.Scene {
           this.damageEnemy(e, bDmg, false, 0, 0, e.x, e.y, 0xef4444);
         }
       }
-    }
 
     // 相机平滑跟随玩家
     const targetCamX = this.player.x - GAME_WIDTH / 2;
@@ -7020,7 +7063,7 @@ export class GameScene extends Phaser.Scene {
       { label: '继续战斗', variant: 'primary', onClick: () => { this.clearModal(); this.mode = 'playing'; } },
       { label: '查看背包 (B)', variant: 'secondary', onClick: () => this.openInventory('paused') },
       { label: '系统设置', variant: 'secondary', onClick: () => this.openSettings('paused') },
-      { label: '重新开始', variant: 'secondary', onClick: () => this.scene.start('GameScene', { endless: this.endless }) },
+      { label: '重新开始', variant: 'secondary', onClick: () => this.scene.start('GameScene', { endless: this.endless, heroId: this.player.characterId, difficulty: this.difficulty.id }) },
       { label: '返回主菜单', variant: 'danger', onClick: () => this.scene.start('MenuScene') }
     ];
 
@@ -9407,7 +9450,8 @@ export class GameScene extends Phaser.Scene {
     maxShield: number,
     downed: boolean,
     reviveProgress: number,
-    useSeatTint = false
+    useSeatTint = false,
+    hammerSlamTimer = 0
   ): void {
     let avatar = this.coopAvatarCache.get(id);
     if (!avatar) {
@@ -9435,6 +9479,7 @@ export class GameScene extends Phaser.Scene {
     avatar.facing = facing;
     avatar.walkPhase = downed ? 0 : walkPhase;
     avatar.hurtFlash = downed ? 0 : hurtFlash;
+    avatar.hammerSlamTimer = downed ? 0 : hammerSlamTimer;
     avatar.stats.hp = hp;
     avatar.stats.maxHp = maxHp;
     avatar.stats.shield = shield;
@@ -9505,6 +9550,7 @@ export class GameScene extends Phaser.Scene {
       kills: this.killsTotal,
       gears: this.gears,
       endless: this.endless,
+      heroId: this.player.characterId,
       difficulty: this.difficulty.id,
       bestWave: loadBestWave(),
       isNewRecord: this.runBestRecord
@@ -9835,7 +9881,8 @@ export class GameScene extends Phaser.Scene {
             g, rp.id, rp.seat, rp.characterId,
             rp.x, rp.y, rp.facing, rp.walkPhase, rp.hurtFlash,
             rp.hp, rp.maxHp, rp.shield, rp.maxShield, rp.downed, rp.reviveProgress,
-            dupHero
+            dupHero,
+            rp.hammerSlamTimer
           );
           if (!rp.downed && rp.characterId === 'magnet_miner' && rp.magnetScrapCount > 0) {
             const mCfg = HERO_PASSIVE_CONFIG.magnet_miner;
@@ -10010,7 +10057,8 @@ export class GameScene extends Phaser.Scene {
       const maxB = this.player.coreUpgradeLevel >= 2 ? 5 : 3;
       passiveTxt = `泡泡 ${this.player.bubbleCount}/${maxB}`;
     } else if (this.player.characterId === 'shadow_trickster') {
-      passiveTxt = this.shadowDecoys.length > 0 ? `替身/分身 ×${this.shadowDecoys.length}` : '影子替身';
+      const dcCount = this.coopRole === 'guest' ? (this.guestState?.decoys?.length ?? 0) : this.shadowDecoys.length;
+      passiveTxt = dcCount > 0 ? `替身/分身 ×${dcCount}` : '影子替身';
     } else if (this.player.characterId === 'magnet_miner') {
       const maxS = this.player.coreUpgradeLevel >= 1 ? 4 : 3;
       passiveTxt = `铁屑 ${this.player.magnetScrapCount}/${maxS}`;

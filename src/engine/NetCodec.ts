@@ -12,7 +12,7 @@ const MAGIC0 = 0x48;
 const MAGIC1 = 0x41;
 const MAGIC2 = 0x31;
 const MAGIC3 = 0x50;
-const CODEC_VERSION = 1;
+const CODEC_VERSION = 2;
 
 const ENEMY_KINDS: EnemyKind[] = ['chaser', 'dasher', 'tank', 'shooter', 'bomber', 'shielder', 'boss'];
 const ENEMY_KIND_TO_ID = new Map<EnemyKind, number>(ENEMY_KINDS.map((k, i) => [k, i]));
@@ -145,6 +145,21 @@ export function encodeStateBinary(pkt: NetStatePacket): ArrayBuffer {
     w.wU8(p.scrapCount ?? 0);
     w.wU8(p.bubbleCount ?? 0);
     w.wU32(p.color ?? 0xffffff);
+    // v2: W500 extended HUD/skill sync fields
+    const hFlags =
+      (p.turretActive ? 1 : 0) |
+      (p.barrierReady ? 2 : 0) |
+      (p.activeBuff && p.activeBuff > 0 ? 4 : 0) |
+      (p.hammerSlam && p.hammerSlam > 0 ? 8 : 0) |
+      (p.barrierCd && p.barrierCd > 0 ? 16 : 0);
+    w.wU8(hFlags);
+    if (hFlags & 4) w.wU8(Math.min(255, Math.round((p.activeBuff ?? 0) * 10)));
+    if (hFlags & 8) w.wU8(Math.min(255, Math.round((p.hammerSlam ?? 0) * 100)));
+    if (hFlags & 16) w.wU8(Math.min(255, Math.round((p.barrierCd ?? 0) * 10)));
+    w.wU16(Math.min(65535, Math.round(p.staticCharge ?? 0)));
+    w.wU8(Math.min(255, p.popcornCount ?? 0));
+    w.wU8(Math.min(255, p.starStacks ?? 0));
+    w.wU8(Math.min(255, p.decoyCount ?? 0));
 
     const weapons = p.weapons ?? [];
     w.wU8(weapons.length);
@@ -412,6 +427,17 @@ export function decodeStateBinary(buf: ArrayBuffer): NetStatePacket | null {
     const scrapCount = r.rU8();
     const bubbleCount = r.rU8();
     const color = r.rU32();
+    // v2: W500 extended HUD/skill sync fields
+    const hFlags = r.rU8();
+    const turretActive = (hFlags & 1) !== 0;
+    const barrierReady = (hFlags & 2) !== 0;
+    const activeBuff = (hFlags & 4) !== 0 ? r.rU8() / 10 : undefined;
+    const hammerSlam = (hFlags & 8) !== 0 ? r.rU8() / 100 : undefined;
+    const barrierCd = (hFlags & 16) !== 0 ? r.rU8() / 10 : undefined;
+    const staticCharge = r.rU16();
+    const popcornCount = r.rU8();
+    const starStacks = r.rU8();
+    const decoyCount = r.rU8();
     const wCount = r.rU8();
     const weapons = new Array(wCount);
     for (let j = 0; j < wCount; j++) {
@@ -444,10 +470,18 @@ export function decodeStateBinary(buf: ArrayBuffer): NetStatePacket | null {
       downed: Boolean(pFlags & 2),
       reviveProgress,
       activeCd,
-      scrapCount: scrapCount || undefined,
-      scrapPow: Boolean(pFlags & 4) || undefined,
-      bubbleCount: bubbleCount || undefined,
+      scrapCount,
+      bubbleCount,
       color,
+      activeBuff,
+      hammerSlam,
+      staticCharge,
+      turretActive,
+      barrierReady,
+      barrierCd,
+      popcornCount,
+      starStacks,
+      decoyCount,
       weapons
     };
   }

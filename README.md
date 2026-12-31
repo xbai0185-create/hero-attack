@@ -1,38 +1,36 @@
-# 英雄攻击吧！— W150+ 多人极致重构版
+# 英雄攻击吧！（终极合并版）
 
-在**完整保留原版全部功能**（10 位英雄、72 把武器、7 大标签、模块与共鸣、全部难度、波次与 Boss、随机战场事件、训练场、商店/升级/背包/模块面板、Web Audio 音效、手机端虚拟摇杆与 PeerJS 4 人联机）的前提下，在**全新独立目录**中重写了核心网络、渲染与性能调度架构，专门解决 **W150+ 多人联机（主机与客机）卡顿** 问题。
+已将本地文件夹中的所有分支版本合并为**单一可维护的 Vite + TypeScript + Phaser 4 + PeerJS 工程**，并只保留各版本的核心优点。原始项目文件夹均完整保留、未做删除。
 
-## 核心重构模块（`src/engine/`）
+## 合并来源与保留的优点
 
-- **`NetCodec.ts`（二进制快照编解码器）**
-  - 高频 `playing` 状态快照由原来的大体积 JSON 对象改为紧凑的 `ArrayBuffer` / `DataView` 二进制帧（Magic `HA1P`）。
-  - 单帧体积从 25–60 KB 降至 **~1.5–4 KB**，大幅消除主机序列化 GC 抖动、WebRTC 发送缓冲拥塞与客机 JSON 解析卡顿。
-- **`GuestRenderer.ts`（零 GC 客机全量合批渲染器）**
-  - 用纯数字键 `Map<number, GuestEnemySlot>` 取代旧版 `Map<string, Enemy>`，彻底消除每帧 `String(id)` 垃圾回收和为小怪 `new Enemy()` 仿真对象的开销。
-  - 普通小怪、受击闪白、血条、护盾光环、地面冰痕、爆米花、分身、炮塔底座、敌人弹幕、玩家子弹、扩散环与光束全部改走 **WebGL 同纹理 `SpritePool` 合批渲染**。
-  - 配合速度外推与指数平滑插值，在 12.5–20Hz 同步频率下仍保持 60+ FPS 丝滑观感。
-- **`SpatialGrid.ts`（零 GC 空间哈希网格）**
-  - 使用整数格点键与可复用数组池，为高密度波次的碰撞与范围查询提供 O(1) 邻域检索。
-- **`W150Budget.ts`（W150+ 自适应负载预算）**
-  - 按实时怪物与弹幕密度动态调整同步频率（20Hz → 15Hz → 12.5Hz）并执行视口优先裁剪上限，保证主机与客机在 W150–W500+ 下持续稳定流畅。
+- **基础框架（来自 `英雄攻击吧-v2-满血顺滑版`）**：10 位英雄、72 把武器、7 大标签、模块与共鸣、全部波次与 Boss、训练场、商店/升级/背包/模块面板、Web Audio 合成音效、手机虚拟摇杆与最新 `WeaponSystem.ts`。
+- **W150 极致重构版优点**：
+  - `src/engine/NetCodec.ts`（已升级至 `CODEC_VERSION = 2`）：高频 `playing` 快照使用紧凑二进制 `ArrayBuffer`（Magic `HA1P`）编解码，并同步携带 W500 的 9 项扩展英雄 HUD/技能字段。
+  - `src/engine/GuestRenderer.ts`：数字键 `Map` + WebGL 同纹理 `SpritePool` 全量合批渲染与外推插值，消除客机 GC 抖动。
+  - `src/engine/SpatialGrid.ts`：零 GC 空间哈希网格。
+  - `src/engine/W150Budget.ts`：根据怪物与弹幕密度动态调节同步频率（`pickSyncInterval`）与视口优先裁剪上限。
+  - `src/utils/bakedTextures.ts` 与 `src/utils/spritePool.ts`：新增 2× 超采样贴图、`drawFlash`、`drawRect` 与 `drawHealthBar`（并已修复 Phaser 4 中 `setTintFill()` 零参数 API 签名）。
+- **W500 多人优化版优点**：
+  - 快照打包将 `.filter()` / `.map()` 替换为零分配 `for` 循环，降低 W500+ 房主 GC 压力。
+  - 房主倒地后，存活客机的炮塔、分身、爆米花、技能冷却与 DoT 继续正常运行并归属各自 `WeaponSystem` 与属性。
+  - 补全 9 项英雄状态同步字段（`activeBuff`、`hammerSlam`、`staticCharge`、`turretActive`、`barrierReady`、`barrierCd`、`popcornCount`、`starStacks`、`decoyCount`）与技能修复（泡泡爆仓、磁暴吸尘器、雷神锤击特效、秘法屏障重置等）。
+- **全新重构 W100 版优点**：
+  - `src/systems/EnemyTargetDirector.ts`：独立敌人仇恨与目标锁定系统，带锁定期短路避免每帧全量扫描。
+  - `src/utils/network.ts`：不可靠移动输入通道新增序号过滤（`seq` / `acceptInput` / `lastInputSeq`，协议版本升至 `3`），避免乱序导致的位移倒退。
+  - 房主倒地时自动解除全局 `hitStopTimer`，防止客机模拟被冻住。
 
-## 配套升级
-
-- **`src/utils/bakedTextures.ts`**：新增 `white1x1`（用于批量血条/光束矩形）、`enemyBullet`、`ringHalo`、`frostDisc`、`shieldAura`、`popcorn`、`decoyBody`、`turretBase` 等 2× 超采样贴图。
-- **`src/utils/spritePool.ts`**：新增 `drawFlash`（纯色受击闪白）、`drawRect`（高速旋转矩形）与 `drawHealthBar`（零 `Graphics` 血条合批）。
-- **`src/utils/network.ts`**：`fastConn` 不可靠高速通道自动启用二进制 `ArrayBuffer` 收发；商店、升级、大厅与模块操作继续走可靠通道确保 100% 一致性。
-
-## 启动方式
+## 启动与打包
 
 ```bash
 npm install
 npm run dev
 ```
 
-或直接双击 `双击启动游戏.bat` 启动预览。
-
-构建生产包：
+打包生产版本：
 
 ```bash
 npm run build
 ```
+
+或直接双击 `双击启动游戏.bat`。

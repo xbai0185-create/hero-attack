@@ -103,6 +103,7 @@ export class GameOverScene extends Phaser.Scene {
         this.scene.start('GameScene', {
           endless: true,
           carry: true,
+          heroId: this.result.heroId,
           difficulty: this.result.difficulty
         });
       }, { fontSize: 17, depth: 5 });
@@ -110,7 +111,7 @@ export class GameOverScene extends Phaser.Scene {
       createIndustrialButton(this, GAME_WIDTH / 2, 502, 188, 52, '再来一局', 'primary', () => {
         sound.unlock();
         sound.buy();
-        this.scene.start('GameScene', { endless: false, difficulty: this.result.difficulty });
+        this.scene.start('GameScene', { endless: false, heroId: this.result.heroId, difficulty: this.result.difficulty });
       }, { fontSize: 18, depth: 5 });
 
       createIndustrialButton(this, GAME_WIDTH / 2 + 208, 502, 188, 52, '返回主菜单', 'secondary', () => {
@@ -121,7 +122,7 @@ export class GameOverScene extends Phaser.Scene {
       createIndustrialButton(this, GAME_WIDTH / 2 - 118, 502, 206, 52, '再来一局', 'primary', () => {
         sound.unlock();
         sound.buy();
-        this.scene.start('GameScene', { endless: this.result.endless, difficulty: this.result.difficulty });
+        this.scene.start('GameScene', { endless: this.result.endless, heroId: this.result.heroId, difficulty: this.result.difficulty });
       }, { fontSize: 19, depth: 5 });
 
       createIndustrialButton(this, GAME_WIDTH / 2 + 118, 502, 206, 52, '返回主菜单', 'secondary', () => {
