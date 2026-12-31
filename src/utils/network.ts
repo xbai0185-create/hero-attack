@@ -67,6 +67,15 @@ export interface NetSnapshotPlayer {
   moduleInventory?: ModuleId[];
   pickedUpgrades?: Array<{ name: string; desc: string; tier: WeaponTier }>;
   activeCd?: number;
+  activeBuff?: number;
+  hammerSlam?: number;
+  staticCharge?: number;
+  turretActive?: boolean;
+  barrierReady?: boolean;
+  barrierCd?: number;
+  popcornCount?: number;
+  starStacks?: number;
+  decoyCount?: number;
   scrapCount?: number;
   scrapPow?: boolean;
   bubbleCount?: number;
