@@ -1,8 +1,10 @@
 import * as Phaser from 'phaser';
+import { BAKED_TEX } from './bakedTextures';
 
 /**
- * 轻量级 Sprite 对象池：每帧按序借用、帧末统一隐藏多余精灵，
- * 零 GC 抖动并最大化 WebGL 同纹理合批。
+ * Zero-GC Sprite Pool for WebGL texture batching.
+ * Supports normal tint, solid hit-flash tintFill, and fast white-pixel rectangles
+ * (for health bars, beams, and progress bars without Graphics triangulation).
  */
 export class SpritePool {
   private readonly scene: Phaser.Scene;
@@ -48,6 +50,62 @@ export class SpritePool {
     spr.setVisible(true);
     this.cursor += 1;
     return spr;
+  }
+
+  /**
+   * Solid-fill silhouette flash (ideal for enemy hit-flash without Graphics circle overlay).
+   */
+  public drawFlash(
+    textureKey: string,
+    x: number,
+    y: number,
+    scaleX: number,
+    scaleY: number,
+    flashColor = 0xffffff,
+    alpha = 0.85,
+    rotation = 0
+  ): Phaser.GameObjects.Sprite {
+    const spr = this.draw(textureKey, x, y, scaleX, scaleY, alpha, flashColor, rotation);
+    spr.setTintFill(flashColor);
+    return spr;
+  }
+
+  /**
+   * Draw an axis-aligned or rotated filled rectangle using the 4x4 white pixel texture.
+   * Coordinates (x, y) are the CENTER of the rectangle in screen space.
+   */
+  public drawRect(
+    cx: number,
+    cy: number,
+    w: number,
+    h: number,
+    color: number,
+    alpha = 1,
+    rotation = 0
+  ): Phaser.GameObjects.Sprite {
+    return this.draw(BAKED_TEX.white1x1, cx, cy, w / 4, h / 4, alpha, color, rotation);
+  }
+
+  /**
+   * Draw a health bar anchored at top-left screen coordinates (bx, by).
+   */
+  public drawHealthBar(
+    bx: number,
+    by: number,
+    bw: number,
+    bh: number,
+    ratio: number,
+    fgColor: number,
+    bgColor = 0x09090b,
+    bgAlpha = 0.85
+  ): void {
+    const clamped = ratio < 0 ? 0 : ratio > 1 ? 1 : ratio;
+    const cy = by + bh * 0.5;
+    this.drawRect(bx + bw * 0.5, cy, bw, bh, bgColor, bgAlpha, 0);
+    if (clamped > 0.005) {
+      const fw = bw * clamped;
+      this.drawRect(bx + fw * 0.5, cy, fw, bh, fgColor, 1, 0);
+    }
   }
 
   public endFrame(): void {

@@ -10,6 +10,8 @@ import {
 import { EnergyBeacon, Pickup } from '../objects/Pickup';
 import { Player } from '../objects/Player';
 import { WeaponSystem } from '../objects/WeaponSystem';
+import { GuestRenderer } from '../engine/GuestRenderer';
+import { W150_BUDGET, pickSyncInterval } from '../engine/W150Budget';
 import type {
   BossTier,
   DifficultyDef,
@@ -96,7 +98,6 @@ import {
   getWeaponShopTierTable
 } from '../utils/constants';
 import { BAKED_TEX } from '../utils/bakedTextures';
-import { EnemyTargetDirector } from '../systems/EnemyTargetDirector';
 import { SpritePool } from '../utils/spritePool';
 import {
   createIndustrialButton,
@@ -319,10 +320,10 @@ export class GameScene extends Phaser.Scene {
   private coopRole: CoopRole = 'solo';
   private coopPlayerCount = 1;
   private remotePlayers: RemotePlayerState[] = [];
-  private readonly enemyTargetDirector = new EnemyTargetDirector();
-  private readonly enemyTargetScratch = { x: 0, y: 0 };
+  private enemyTargets = new WeakMap<Enemy, { targetId: string; lockTimer: number; threats: Map<string, number> }>();
   private coopAvatarCache = new Map<string, Player>();
   private guestWeaponDrawSys = new WeaponSystem();
+  private guestRenderer = new GuestRenderer();
   private guestEnemyCache = new Map<string, Enemy>();
   private readonly emptyHitSet = new Set<object>();
   private guestPickupGear = new Pickup('gear', 0, 0, 1, 0);
@@ -443,8 +444,9 @@ export class GameScene extends Phaser.Scene {
     this.guestReqSeq = 0;
     this.guestPrepRenderedKey = '';
     this.remotePlayers = [];
-    this.enemyTargetDirector.reset();
+    this.enemyTargets = new WeakMap();
     this.coopAvatarCache.clear();
+    this.guestRenderer.clear();
     this.guestEnemyCache.clear();
     this.guestSeenEnemyKeys.clear();
     this.heroCountMap.clear();
@@ -3125,20 +3127,102 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  /** M3.2 由独立目标导演维护多玩家仇恨与锁定目标 */
+  /** M3.2 累加精英怪/Boss 伤害仇恨（仅联机房主且存在远程玩家时启用） */
   private addEnemyThreat(e: Enemy, attackerId: string, amount: number): void {
-    if (this.coopRole !== 'host' || this.remotePlayers.length === 0) return;
-    this.enemyTargetDirector.addThreat(e, attackerId, amount);
+    if (this.coopRole !== 'host' || this.remotePlayers.length === 0 || amount <= 0) return;
+    if (e.type !== 'boss' && e.type !== 'tank' && e.type !== 'shielder') return;
+    let state = this.enemyTargets.get(e);
+    if (!state) {
+      state = { targetId: attackerId, lockTimer: 0, threats: new Map<string, number>() };
+      this.enemyTargets.set(e, state);
+    }
+    state.threats.set(attackerId, (state.threats.get(attackerId) ?? 0) + amount);
   }
 
+  /** M3.2 多目标仇恨选择（普通怪最近距离 + 精英/Boss 伤害仇恨与衰减，含锁定时间与迟滞防抖动） */
   private pickEnemyTarget(e: Enemy, dt: number): { x: number; y: number } {
-    return this.enemyTargetDirector.pick(
-      e,
-      dt,
-      { id: 'host', x: this.player.x, y: this.player.y, downed: this.localDowned },
-      this.remotePlayers
-    );
+    if (this.coopRole !== 'host' || this.remotePlayers.length === 0) {
+      return { x: this.player.x, y: this.player.y };
+    }
+    const candidates: Array<{ id: string; x: number; y: number; dist: number; score: number }> = [];
+    if (!this.localDowned) {
+      candidates.push({
+        id: 'host',
+        x: this.player.x,
+        y: this.player.y,
+        dist: Math.hypot(this.player.x - e.x, this.player.y - e.y),
+        score: 0
+      });
+    }
+    for (const rp of this.remotePlayers) {
+      if (!rp.downed) {
+        candidates.push({
+          id: rp.id,
+          x: rp.x,
+          y: rp.y,
+          dist: Math.hypot(rp.x - e.x, rp.y - e.y),
+          score: 0
+        });
+      }
+    }
+    if (candidates.length === 0) {
+      return { x: this.player.x, y: this.player.y };
+    }
+
+    const isBoss = e.type === 'boss';
+    const isElite = isBoss || e.type === 'tank' || e.type === 'shielder';
+    let state = this.enemyTargets.get(e);
+    if (!state) {
+      state = { targetId: candidates[0].id, lockTimer: 0, threats: new Map<string, number>() };
+      this.enemyTargets.set(e, state);
+    }
+
+    if (isElite && state.threats.size > 0) {
+      const decay = Math.exp(-0.18 * dt);
+      for (const [id, val] of state.threats) {
+        const nextVal = val * decay;
+        if (nextVal < 0.5) state.threats.delete(id);
+        else state.threats.set(id, nextVal);
+      }
+    }
+
+    if (isElite) {
+      const threatWeight = isBoss ? 1.0 : 0.85;
+      const distBonusWeight = isBoss ? 0.25 : 0.45;
+      for (const c of candidates) {
+        const threat = state.threats.get(c.id) ?? 0;
+        const proxBonus = Math.max(0, 650 - c.dist) * distBonusWeight;
+        c.score = threat * threatWeight + proxBonus;
+      }
+      candidates.sort((a, b) => b.score - a.score);
+    } else {
+      candidates.sort((a, b) => a.dist - b.dist);
+    }
+
+    const best = candidates[0];
+    const lockDuration = isBoss ? 2.0 : isElite ? 1.5 : 1.2;
+    const switchHysteresis = isBoss ? 150 : 120;
+
+    state.lockTimer = Math.max(0, state.lockTimer - dt);
+    const current = candidates.find(c => c.id === state.targetId);
+    if (current) {
+      if (state.lockTimer > 0) {
+        return { x: current.x, y: current.y };
+      }
+      if (isElite) {
+        if (best.score < current.score * 1.18 + 15) {
+          return { x: current.x, y: current.y };
+        }
+      } else if (best.dist + switchHysteresis >= current.dist) {
+        return { x: current.x, y: current.y };
+      }
+    }
+
+    state.targetId = best.id;
+    state.lockTimer = lockDuration;
+    return { x: best.x, y: best.y };
   }
+
   /** M3.3 房主权威驱动每位远程玩家的完整武器系统：与房主共用同一套武器、模块、协同与弹道逻辑 */
   private stepRemotePlayerWeapons(rp: RemotePlayerState, dt: number): void {
     const hero = HERO_POOL.find(h => h.id === rp.characterId);
@@ -4208,13 +4292,7 @@ export class GameScene extends Phaser.Scene {
     // 4. 状态快照广播给队友（平时 20Hz，W8+ 高密度时自动降频到 15Hz 防止单通道拥塞）
     this.netSyncTimer -= dt;
     if (this.netSyncTimer <= 0) {
-      const projectileLoad = this.enemyBullets.length + this.weaponSys.bullets.length;
-      const snapshotInterval = this.enemies.length >= 240 || projectileLoad >= 300
-        ? 0.083
-        : this.enemies.length >= 90 || projectileLoad >= 120
-          ? 0.066
-          : 0.05;
-      this.netSyncTimer = snapshotInterval;
+      this.netSyncTimer = pickSyncInterval(this.enemies.length, this.enemyBullets.length + this.weaponSys.bullets.length);
       this.broadcastCoopSnapshot();
     }
   }
@@ -4601,14 +4679,14 @@ export class GameScene extends Phaser.Scene {
       if (hostMode === 'playing' && !coopNet.canSendStateTo(rp.id)) continue;
       const gx = rp.x;
       const gy = rp.y;
-      const pickedNonBoss = collectNear(nonBosses, gx, gy, Math.max(0, 100 - bosses.length), nearEnemyR2);
+      const pickedNonBoss = collectNear(nonBosses, gx, gy, Math.max(0, W150_BUDGET.netMaxEnemiesPerGuest - bosses.length), nearEnemyR2);
       const guestEnemies = bosses.length > 0
         ? [...bosses, ...pickedNonBoss].map(packEnemy)
         : pickedNonBoss.map(packEnemy);
-      const guestEBullets = collectNear(this.enemyBullets, gx, gy, 84, nearBulletR2).map(packEnemyBullet);
-      const guestPBullets = collectNear(allPBullets, gx, gy, 76, nearBulletR2).map(packPlayerBullet);
+      const guestEBullets = collectNear(this.enemyBullets, gx, gy, W150_BUDGET.netMaxEBulletsPerGuest, nearBulletR2).map(packEnemyBullet);
+      const guestPBullets = collectNear(allPBullets, gx, gy, W150_BUDGET.netMaxPBulletsPerGuest, nearBulletR2).map(packPlayerBullet);
       const topHeals = collectNear(healPickups, gx, gy, 16, nearPickupR2);
-      const gearCap = 72 - topHeals.length;
+      const gearCap = W150_BUDGET.netMaxPickupsPerGuest - topHeals.length;
       const topGears = collectNear(gearPickups, gx, gy, gearCap, nearPickupR2);
       const guestPickups = [...topHeals, ...topGears].map(p => ({
         x: Math.round(p.x),
@@ -9554,370 +9632,54 @@ export class GameScene extends Phaser.Scene {
     const vRight = viewX + GAME_WIDTH;
     const vTop = viewY;
     const vBottom = viewY + GAME_HEIGHT;
-    // Guest 客户端：仅绘制房主同步来的权威快照，并复用房主同一套核心绘制方法保证美术一致
+    // Guest 客户端：走全新零 GC GuestRenderer（数字 Map + WebGL 全量 Sprite 合批渲染）
     if (this.coopRole === 'guest') {
       const gs = this.guestState;
       if (gs) {
-        if (gs.beacons) {
-          for (const b of gs.beacons) {
-            this.guestBeaconDraw.x = b.x;
-            this.guestBeaconDraw.y = b.y;
-            this.guestBeaconDraw.flash = b.fl ? 0.1 : 0;
-            this.guestBeaconDraw.draw(g, this.animT);
-          }
-        }
-        if (gs.pickups) {
-          for (const pk of gs.pickups) {
-            if (pk.x < vLeft - 40 || pk.x > vRight + 40 || pk.y < vTop - 40 || pk.y > vBottom + 40) continue;
-            const bob = Math.sin(this.animT * 6 + pk.x) * 2.5;
-            const texKey = pk.k === 'heal' ? BAKED_TEX.pickupHeal : BAKED_TEX.pickupGear;
-            this.entitySpritePool.draw(texKey, pk.x - viewX, pk.y + bob - viewY, 0.5, 0.5, 1, 0xffffff, 0);
-          }
-        }
-        for (const py of gs.pylons) {
-          this.drawBossPylon(g, py.x, py.y, py.r, py.hp, py.maxHp, py.ox, py.oy, Boolean(py.fl), true);
-        }
-        for (const m of gs.missiles) {
-          this.drawBossMissileWarning(g, m.x, m.y, m.r, m.p);
-        }
-        for (const l of gs.lasers) {
-          this.drawBossLaser(g, l.x, l.y, l.a, l.len, l.w, l.cnt, l.fire);
-        }
-        for (const emp of gs.emps) {
-          this.drawBossEmpRing(g, emp.x, emp.y, emp.r, emp.maxR);
-        }
-        const exDt = this.guestStateRecvTime > 0
-          ? Math.min(0.12, Math.max(0, (performance.now() - this.guestStateRecvTime) / 1000))
-          : 0;
-        const seenEnemyKeys = this.guestSeenEnemyKeys;
-        seenEnemyKeys.clear();
-        const lerpAlpha = Math.min(1, 1 - Math.exp(-14 * this.lastFrameDt));
-        for (const e of gs.enemies) {
-          const isBoss = e.t === 'boss';
-          const cacheKey = e.id !== undefined ? String(e.id) : (isBoss ? `boss:${e.bt ?? 'mid'}` : e.t);
-          seenEnemyKeys.add(cacheKey);
-          const targetX = e.x + (e.vx ?? 0) * exDt * 0.45;
-          const targetY = e.y + (e.vy ?? 0) * exDt * 0.45;
-          let eObj = this.guestEnemyCache.get(cacheKey);
-          if (!eObj) {
-            eObj = new Enemy(e.t, targetX, targetY, this.wave, 1, isBoss ? { bossTier: e.bt ?? 'mid' } : undefined);
-            this.guestEnemyCache.set(cacheKey, eObj);
-          } else if (e.id === undefined || ((targetX - eObj.x) * (targetX - eObj.x) + (targetY - eObj.y) * (targetY - eObj.y)) > 40000) {
-            eObj.x = targetX;
-            eObj.y = targetY;
-          } else {
-            eObj.x += (targetX - eObj.x) * lerpAlpha;
-            eObj.y += (targetY - eObj.y) * lerpAlpha;
-          }
-          eObj.hp = e.hp;
-          eObj.maxHp = Math.max(1, e.maxHp);
-          eObj.spawnWarn = Math.max(0, (e.sw ?? 0) - exDt);
-          eObj.auraShielded = Boolean(e.as);
-          eObj.flash = e.fl ?? 0;
-          eObj.squash = e.sq ?? 0;
-          eObj.wobble += this.lastFrameDt * 7;
-          if (isBoss) {
-            eObj.phase = e.phase ?? 1;
-            eObj.shielded = Boolean(e.sh);
-            eObj.paralyzeTimer = e.pz ? 1 : 0;
-          }
-          // 视口剔除：仍保留上面插值状态避免入屏瞬移，但屏外敌人跳过绘制与血条
-          if (!isBoss && !(e.t === 'bomber' && e.fm !== undefined && e.fm > 0)) {
-            const margin = e.t === 'shielder' ? PHASE1_CONFIG.shielder.auraRadius + 24 : 80;
-            if (eObj.x < vLeft - margin || eObj.x > vRight + margin || eObj.y < vTop - margin || eObj.y > vBottom + margin) {
-              continue;
+        this.guestRenderer.render(
+          g,
+          this.entitySpritePool,
+          this.fxSpritePool,
+          gs,
+          this.guestStateRecvTime,
+          this.lastFrameDt,
+          this.animT,
+          viewX,
+          viewY,
+          GAME_WIDTH,
+          GAME_HEIGHT,
+          coopNet.myId,
+          this.player.x,
+          this.player.y,
+          this.guestWeaponDrawSys,
+          this.emptyHitSet,
+          {
+            drawBeacon: (gr, x, y, fl) => {
+              this.guestBeaconDraw.x = x;
+              this.guestBeaconDraw.y = y;
+              this.guestBeaconDraw.flash = fl ? 0.1 : 0;
+              this.guestBeaconDraw.draw(gr, this.animT);
+            },
+            drawBossPylon: (gr, x, y, r, hp, maxHp, ox, oy, fl) => {
+              this.drawBossPylon(gr, x, y, r, hp, maxHp, ox, oy, fl, true);
+            },
+            drawBossMissile: (gr, x, y, r, p) => {
+              this.drawBossMissileWarning(gr, x, y, r, p);
+            },
+            drawBossLaser: (gr, x, y, a, len, w, cnt, fire) => {
+              this.drawBossLaser(gr, x, y, a, len, w, cnt, fire);
+            },
+            drawBossEmp: (gr, x, y, r, maxR) => {
+              this.drawBossEmpRing(gr, x, y, r, maxR);
+            },
+            drawBomberFuse: (gr, x, y, fm) => {
+              this.drawBomberFuseWarning(gr, x, y, fm);
+            },
+            drawCoopAvatar: (gr, id, seat, cid, x, y, facing, walkPhase, hurtFlash, hp, maxHp, shield, maxShield, downed, reviveProgress, dupHero) => {
+              this.drawCoopPlayerAvatar(gr, id, seat, cid, x, y, facing, walkPhase, hurtFlash, hp, maxHp, shield, maxShield, downed, reviveProgress, dupHero);
             }
           }
-          if (eObj.type !== 'boss' && eObj.spawnWarn <= 0) {
-            const wob = Math.sin(eObj.wobble) * 2.2;
-            const sx = (1 + eObj.squash * 0.4) * 0.5;
-            const sy = (1 - eObj.squash * 0.32) * 0.5;
-            const texKey = BAKED_TEX.enemy[eObj.type];
-            this.entitySpritePool.draw(texKey, eObj.x - viewX, eObj.y + wob - viewY, sx, sy, 1, 0xffffff, 0);
-            eObj.drawBakedOverlays(g, this.animT);
-          } else {
-            eObj.draw(g, this.animT);
-          }
-          // 同步自爆电容怪引信预警圈
-          if (e.t === 'bomber' && e.fm !== undefined && e.fm > 0) {
-            this.drawBomberFuseWarning(g, eObj.x, eObj.y, e.fm);
-          }
-          // 同步敌人/Boss 血条
-          if (eObj.spawnWarn <= 0 && e.maxHp > 0 && (isBoss || e.hp < e.maxHp)) {
-            const bw = isBoss ? Math.max(76, e.r * 1.9) : Math.max(26, e.r * 1.4);
-            const bh = isBoss ? 8 : 4;
-            const bx = eObj.x - bw / 2;
-            const by = eObj.y - e.r - (isBoss ? 18 : 10);
-            const ratio = clamp(e.hp / e.maxHp, 0, 1);
-            g.fillStyle(0x09090b, 0.85);
-            g.fillRect(bx, by, bw, bh);
-            g.fillStyle(isBoss ? UI_THEME.accentRed : UI_THEME.accentOrange, 1);
-            g.fillRect(bx, by, bw * ratio, bh);
-          }
-        }
-        if (this.guestEnemyCache.size > seenEnemyKeys.size) {
-          for (const k of this.guestEnemyCache.keys()) {
-            if (!seenEnemyKeys.has(k)) {
-              this.guestEnemyCache.delete(k);
-            }
-          }
-        }
-        if (gs.rings) {
-          for (const ring of gs.rings) {
-            if (ring.x < vLeft - ring.r - 12 || ring.x > vRight + ring.r + 12 || ring.y < vTop - ring.r - 12 || ring.y > vBottom + ring.r + 12) continue;
-            g.lineStyle(ring.lw, ring.c, ring.a);
-            g.strokeCircle(ring.x, ring.y, ring.r);
-          }
-        }
-        const gBeams = this.guestWeaponDrawSys.beams;
-        if (gs.beams) {
-          for (let i = 0; i < gs.beams.length; i++) {
-            const b = gs.beams[i];
-            let slot = gBeams[i];
-            if (!slot) {
-              slot = { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2, width: b.w, color: b.c, life: b.a, maxLife: 1 };
-              gBeams[i] = slot;
-            } else {
-              slot.x1 = b.x1; slot.y1 = b.y1; slot.x2 = b.x2; slot.y2 = b.y2;
-              slot.width = b.w; slot.color = b.c; slot.life = b.a; slot.maxLife = 1;
-            }
-          }
-          gBeams.length = gs.beams.length;
-        } else {
-          gBeams.length = 0;
-        }
-        const gSlashes = this.guestWeaponDrawSys.slashes;
-        if (gs.slashes) {
-          for (let i = 0; i < gs.slashes.length; i++) {
-            const s = gs.slashes[i];
-            let slot = gSlashes[i];
-            if (!slot) {
-              slot = { x: s.x, y: s.y, angle: s.ang, range: s.rng, color: s.c, life: s.a, maxLife: 1 };
-              gSlashes[i] = slot;
-            } else {
-              slot.x = s.x; slot.y = s.y; slot.angle = s.ang; slot.range = s.rng;
-              slot.color = s.c; slot.life = s.a; slot.maxLife = 1;
-            }
-          }
-          gSlashes.length = gs.slashes.length;
-        } else {
-          gSlashes.length = 0;
-        }
-        const gBolts = this.guestWeaponDrawSys.lightnings;
-        if (gs.bolts) {
-          for (let i = 0; i < gs.bolts.length; i++) {
-            const l = gs.bolts[i];
-            let slot = gBolts[i];
-            if (!slot) {
-              slot = { x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, life: l.a * 0.16 };
-              gBolts[i] = slot;
-            } else {
-              slot.x1 = l.x1; slot.y1 = l.y1; slot.x2 = l.x2; slot.y2 = l.y2;
-              slot.life = l.a * 0.16;
-            }
-          }
-          gBolts.length = gs.bolts.length;
-        } else {
-          gBolts.length = 0;
-        }
-        const guestBullets = this.guestWeaponDrawSys.bullets;
-        let bCount = 0;
-        if (gs.pBullets) {
-          for (let i = 0; i < gs.pBullets.length; i++) {
-            const pb = gs.pBullets[i];
-            const bx = pb.x + (pb.vx ?? 0) * exDt;
-            const by = pb.y + (pb.vy ?? 0) * exDt;
-            if (bx < vLeft - 48 || bx > vRight + 48 || by < vTop - 48 || by > vBottom + 48) continue;
-            let slot = guestBullets[bCount];
-            if (!slot) {
-              slot = {
-                defId: (pb.k ?? 'repulsor') as WeaponId,
-                x: bx,
-                y: by,
-                vx: pb.vx ?? 0,
-                vy: pb.vy ?? 0,
-                dmg: 0,
-                isCrit: false,
-                color: pb.c ?? UI_THEME.accentCyan,
-                hexColor: '#38bdf8',
-                r: pb.r,
-                life: 1,
-                homing: false,
-                splash: 0,
-                pierce: 0,
-                hitSet: this.emptyHitSet,
-                isCluster: pb.cl,
-                isOverloaded: pb.ov
-              };
-              guestBullets[bCount] = slot;
-            } else {
-              slot.defId = (pb.k ?? 'repulsor') as WeaponId;
-              slot.x = bx; slot.y = by;
-              slot.vx = pb.vx ?? 0; slot.vy = pb.vy ?? 0;
-              slot.color = pb.c ?? UI_THEME.accentCyan;
-              slot.r = pb.r;
-              slot.isCluster = pb.cl;
-              slot.isOverloaded = pb.ov;
-            }
-            bCount += 1;
-          }
-        }
-        guestBullets.length = bCount;
-        if (gs.orbitals && gs.orbitals.length > 0) {
-          for (const os of gs.orbitals) {
-            if (os.x < vLeft - os.r - 16 || os.x > vRight + os.r + 16 || os.y < vTop - os.r - 16 || os.y > vBottom + os.r + 16) continue;
-            g.fillStyle(0xfbbf24, 0.10 + os.p * 0.2);
-            g.fillCircle(os.x, os.y, os.r);
-            g.lineStyle(2.4, 0xfef08a, 0.85);
-            g.strokeCircle(os.x, os.y, os.r);
-            g.lineStyle(2.0, 0xfbbf24, 0.95);
-            g.strokeCircle(os.x, os.y, Math.max(8, os.r * (1 - os.p * 0.88)));
-            g.lineStyle(1.6, 0xffffff, 0.7);
-            g.lineBetween(os.x - 10, os.y, os.x + 10, os.y);
-            g.lineBetween(os.x, os.y - 10, os.x, os.y + 10);
-          }
-        }
-        if (gs.popcorns && gs.popcorns.length > 0) {
-          for (const gp of gs.popcorns) {
-            if (gp.x < vLeft - 36 || gp.x > vRight + 36 || gp.y < vTop - 36 || gp.y > vBottom + 36) continue;
-            const gy = gp.y + Math.sin(this.animT * 7 + gp.x) * 3;
-            g.fillStyle(0xfacc15, 0.3);
-            g.fillCircle(gp.x, gy, 14);
-            g.fillStyle(0xfef08a, 1);
-            g.lineStyle(2.0, 0xd97706, 1);
-            g.fillCircle(gp.x - 4, gy, 5);
-            g.fillCircle(gp.x + 4, gy, 5);
-            g.fillCircle(gp.x, gy - 4, 5);
-            g.fillStyle(0xf59e0b, 1);
-            g.fillCircle(gp.x, gy, 4);
-          }
-        }
-        if (gs.frostTrails && gs.frostTrails.length > 0) {
-          for (const tr of gs.frostTrails) {
-            if (tr.x < vLeft - tr.r - 12 || tr.x > vRight + tr.r + 12 || tr.y < vTop - tr.r - 12 || tr.y > vBottom + tr.r + 12) continue;
-            g.fillStyle(0x7dd3fc, 0.22 * tr.a);
-            g.fillCircle(tr.x, tr.y, tr.r);
-            g.lineStyle(1.8, 0xe0f2fe, 0.38 * tr.a);
-            g.strokeCircle(tr.x, tr.y, tr.r);
-          }
-        }
-        if (gs.blackHoles && gs.blackHoles.length > 0) {
-          for (const bh of gs.blackHoles) {
-            if (bh.x < vLeft - bh.r - 24 || bh.x > vRight + bh.r + 24 || bh.y < vTop - bh.r - 24 || bh.y > vBottom + bh.r + 24) continue;
-            g.fillStyle(bh.an ? 0x312e81 : 0x311b92, 0.35 + bh.p * 0.25);
-            g.fillCircle(bh.x, bh.y, bh.r * 0.48);
-            g.lineStyle(2.6, bh.an ? 0x818cf8 : 0xc084fc, 0.65);
-            g.strokeCircle(bh.x, bh.y, bh.r * (0.95 - bh.p * 0.55));
-            g.fillStyle(0x090418, 0.92);
-            g.lineStyle(2.2, bh.an ? 0xa5b4fc : 0xffd54f, 0.9);
-            const coreR = (bh.an ? 12 : 18) + Math.sin(this.animT * 14) * 3;
-            g.fillCircle(bh.x, bh.y, coreR);
-            g.strokeCircle(bh.x, bh.y, coreR);
-          }
-        }
-        if (gs.decoys && gs.decoys.length > 0) {
-          for (const dc of gs.decoys) {
-            if (dc.x < vLeft - 40 || dc.x > vRight + 40 || dc.y < vTop - 40 || dc.y > vBottom + 40) continue;
-            g.fillStyle(0x6b21a8, 0.45);
-            g.lineStyle(2.0, 0xc084fc, 0.85);
-            g.fillRoundedRect(dc.x - 18, dc.y - 20, 36, 40, 16);
-            g.strokeRoundedRect(dc.x - 18, dc.y - 20, 36, 40, 16);
-            g.fillStyle(0xe879f9, 1);
-            g.fillCircle(dc.x - 6, dc.y - 4, 3);
-            g.fillCircle(dc.x + 6, dc.y - 4, 3);
-          }
-        }
-        if (gs.turrets && gs.turrets.length > 0) {
-          for (const tr of gs.turrets) {
-            if (tr.x < vLeft - 48 || tr.x > vRight + 48 || tr.y < vTop - 48 || tr.y > vBottom + 48) continue;
-            const fade = Math.min(1, tr.r / 0.14);
-            g.fillStyle(0x0f172a, 0.92 * fade);
-            g.lineStyle(2.4, 0xf97316, 0.95 * fade);
-            g.fillCircle(tr.x, tr.y, 17);
-            g.strokeCircle(tr.x, tr.y, 17);
-            g.lineStyle(5, 0x38bdf8, 0.95 * fade);
-            g.lineBetween(tr.x, tr.y, tr.x + Math.cos(tr.a) * 22, tr.y + Math.sin(tr.a) * 22);
-            g.fillStyle(0xfef08a, fade);
-            g.fillCircle(tr.x, tr.y, 5.5);
-            g.lineStyle(2.2, 0x38bdf8, 0.65 * fade);
-            g.beginPath();
-            g.arc(tr.x, tr.y, 22, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, tr.r), false);
-            g.strokePath();
-          }
-        }
-        this.guestWeaponDrawSys.drawBulletsAndFx(g, this.fxSpritePool, viewX, viewY, GAME_WIDTH, GAME_HEIGHT);
-        for (const eb of gs.eBullets) {
-          const bx = eb.x + (eb.vx ?? 0) * exDt;
-          const by = eb.y + (eb.vy ?? 0) * exDt;
-          if (bx < vLeft - 36 || bx > vRight + 36 || by < vTop - 36 || by > vBottom + 36) continue;
-          this.drawEnemyBullet(g, bx, by, eb.r, eb.c, Boolean(eb.sub));
-        }
-        const guestHeroCounts = this.heroCountMap;
-        guestHeroCounts.clear();
-        for (const p of gs.players) {
-          const cid = p.characterId ?? 'tech_genius';
-          guestHeroCounts.set(cid, (guestHeroCounts.get(cid) ?? 0) + 1);
-        }
-        for (const p of gs.players) {
-          const isSelf = p.id === coopNet.myId;
-          const px = isSelf ? this.player.x : p.x;
-          const py = isSelf ? this.player.y : p.y;
-          const cid = p.characterId ?? 'tech_genius';
-          const dupHero = (guestHeroCounts.get(cid) ?? 0) > 1;
-          this.drawCoopPlayerAvatar(
-            g, p.id, p.seat ?? 1, cid,
-            px, py, p.facing ?? 1, p.walkPhase ?? 0, p.hurtFlash ?? 0,
-            p.hp, p.maxHp, p.shield, p.maxShield, p.downed, p.reviveProgress,
-            dupHero
-          );
-          if (!p.downed && p.scrapCount && p.scrapCount > 0) {
-            const mCfg = HERO_PASSIVE_CONFIG.magnet_miner;
-            const powered = Boolean(p.scrapPow);
-            for (let i = 0; i < p.scrapCount; i++) {
-              const a = this.animT * (powered ? 5.6 : 3.2) + (Math.PI * 2 * i) / p.scrapCount;
-              const sx = px + Math.cos(a) * mCfg.scrapOrbitRadius;
-              const sy = py + Math.sin(a) * mCfg.scrapOrbitRadius;
-              if (powered) {
-                g.fillStyle(0xc084fc, 0.35);
-                g.fillCircle(sx, sy, 14);
-              }
-              g.fillStyle(powered ? 0xfef08a : 0xd1d5db, 1);
-              g.lineStyle(2.0, powered ? 0x9333ea : 0x374151, 1);
-              g.fillRect(sx - 7, sy - 7, 14, 14);
-              g.strokeRect(sx - 7, sy - 7, 14, 14);
-            }
-          }
-          if (!p.downed && p.bubbleCount && p.bubbleCount > 0) {
-            for (let i = 0; i < p.bubbleCount; i++) {
-              const a = this.animT * 2.4 + (Math.PI * 2 * i) / p.bubbleCount;
-              const bx = px + Math.cos(a) * 34;
-              const by = py + Math.sin(a) * 34;
-              g.fillStyle(0x7dd3fc, 0.38);
-              g.lineStyle(1.8, 0xe0f2fe, 0.9);
-              g.fillCircle(bx, by, 7.5);
-              g.strokeCircle(bx, by, 7.5);
-            }
-          }
-          if (p.weapons && p.weapons.length > 0 && !p.downed) {
-            const ox = isSelf ? (this.player.x - p.x) : 0;
-            const oy = isSelf ? (this.player.y - p.y) : 0;
-            const gEq = this.guestWeaponDrawSys.equipped;
-            gEq.length = 0;
-            for (let wi = 0; wi < p.weapons.length; wi++) {
-              const w = p.weapons[wi];
-              gEq.push({
-                defId: w.defId as WeaponId,
-                tier: w.tier as WeaponTier,
-                x: w.x + ox,
-                y: w.y + oy,
-                angle: w.angle,
-                kick: w.kick,
-                cd: 0
-              });
-            }
-            this.guestWeaponDrawSys.drawWeapons(g);
-          }
-        }
+        );
       }
     } else {
       // 霜晶企鹅豆：绘制地面寒霜减速冰痕
